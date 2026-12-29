@@ -1,0 +1,9 @@
+html, body, #root { margin: 0; height: 100%; background: #8c8c8c; overflow: hidden; }
+#game { position: fixed; inset: 0; }
+#gameCv { position: absolute; left: 0; width: 100%; image-rendering: pixelated; touch-action: none; }
+.spawner { position: fixed; top: 10px; left: 10px; z-index: 2; font-family: system-ui, sans-serif; }
+.plus { width: 40px; height: 40px; font-size: 26px; line-height: 1; border: 2px solid #000; background: #d8d8d8; color: #000; cursor: pointer; }
+.names { list-style: none; margin: 6px 0 0; padding: 4px; background: #d8d8d8; border: 2px solid #000; max-height: 70vh; overflow: auto; }
+.names button { display: block; width: 100%; padding: 6px 10px; text-align: left; border: 0; background: transparent; color: #000; cursor: pointer; font-size: 14px; }
+.names button[aria-selected="true"], .names button:hover { background: #000; color: #fff; }
+.picked { display: inline-block; margin-left: 52px; margin-top: 10px; padding: 2px 6px; background: #000; color: #fff; font-size: 13px; }
