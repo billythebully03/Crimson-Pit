@@ -29,6 +29,7 @@ const bundle = await build({
 
 const out = new URL("./.sim-bundle.mjs", import.meta.url);
 writeFileSync(out, bundle.outputFiles[0].text);
+if (process.env.SIM_BUILD_ONLY) process.exit(0);
 const mod = await import(out.href);
 
 const { startGame, Game } = mod;
