@@ -1,0 +1,41 @@
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body { background: #878787; color: #fff; overscroll-behavior: none; user-select: none; -webkit-user-select: none; }
+button { font: inherit; }
+
+#game { position: fixed; inset: 0; overflow: hidden; background: #878787; }
+#gameCv {
+  display: block; position: absolute; top: 0; left: 50%;
+  transform: translateX(-50%); height: 100%;
+  image-rendering: pixelated; touch-action: none; cursor: default;
+}
+
+/* единственный UI: «+» и список имён */
+.spawn { position: absolute; top: max(10px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left)); z-index: 5; }
+.spawnButton {
+  width: 44px; height: 44px; padding: 0;
+  display: grid; place-items: center;
+  border: 2px solid #111; background: #1b1b1b; color: #fff;
+  font: 700 30px/1 ui-monospace, monospace;
+  cursor: pointer; transition: background .12s ease;
+}
+.spawnButton:hover { background: #2c2c2c; }
+.spawnButton[aria-expanded="true"] { background: #000; }
+.spawnButton[aria-expanded="true"] { font-size: 26px; }
+.spawnList {
+  position: absolute; top: 52px; left: 0; margin: 0; padding: 4px;
+  list-style: none; width: 236px; max-height: min(62vh, 470px); overflow-y: auto;
+  border: 2px solid #111; background: #1b1b1b;
+  box-shadow: 0 10px 30px rgba(0,0,0,.35);
+}
+.spawnList li + li { margin-top: 2px; }
+.spawnList button {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+  border: 0; background: #262626; color: #f2f2f2; cursor: pointer; text-align: left;
+  font: 600 11px/1.2 ui-monospace, "SFMono-Regular", monospace; letter-spacing: .04em;
+}
+.spawnList button:hover, .spawnList button:focus-visible { background: #3a3a3a; outline: none; }
+.spawnList img {
+  width: 28px; height: 28px; object-fit: cover; flex: none;
+  background: #0f0f0f; image-rendering: auto;
+}

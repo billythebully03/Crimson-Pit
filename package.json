@@ -1,0 +1,28 @@
+{
+  "name": "dummy-pit",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Dummy Pit — статичная арена в духе People Playground: физика тел, кровь, бой и боевой ИИ.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "sim": "node tools/sim.mjs 20 /tmp/dummy-pit-sim"
+  },
+  "dependencies": {
+    "react": "19.2.6",
+    "react-dom": "19.2.6"
+  },
+  "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "@types/node": "22.19.17",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "5.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "5.9.3",
+    "vite": "7.3.7"
+  }
+}

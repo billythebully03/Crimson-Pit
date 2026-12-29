@@ -1,0 +1,451 @@
+// @ts-nocheck
+/*  Игровой слой Dummy Pit.
+ *
+ *  Только то, что просили: статичная арена в стиле PP, спавн по имени,
+ *  физика тел, кровь и раны, бой и боевой ИИ. Ни меню, ни паузы, ни звука,
+ *  ни предметов, ни социального слоя, ни способностей.
+ */
+import {
+  Fighter, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,
+  drawFighterBody, drawFighterFrontArm, drawFighterHead, drawFighterShadow,
+  drawReflectedFighter, fighterStillFalling, FX, newWounds,
+} from './engine';
+import { Game } from './world';
+import { drawArena, ARENA_EDGE, ARENA_GROUND } from './arena';
+import { SKIN_META, SKINS } from './characters';
+import { drawWheelchairBack, drawWheelchairFront } from './wheelchair';
+
+const BODY_PIXEL = 3, HEAD_PIXEL = 1.5, WORLD_RENDER_SCALE = 1.5;
+const STAGGER_KO_CHANCE = .4;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const rnd = (a, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
+const ease = t => t * t * (3 - 2 * t);
+
+function makeLayer(W, scale) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(W * scale);
+  canvas.height = Math.ceil(540 * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  return { canvas, ctx, scale, offsetY: 0 };
+}
+
+Object.assign(Game, {
+  minX: ARENA_EDGE,
+  maxX: 0,
+  bloodVersion: -1,
+  goreKey: null,
+
+  init() {
+    this.cv = document.querySelector('#gameCv');
+    this.ctx = this.cv.getContext('2d');
+    this.ctx.imageSmoothingEnabled = false;
+    this.gy = ARENA_GROUND;
+    this.fighters = [];
+    this.props = []; this.propDebris = []; this.lamps = []; this.ducks = [];
+    this.droppedBats = []; this.cars = []; this.pendingCalls = []; this.special = null;
+    this.time = 0; this.paused = false; this.koCount = 0;
+    this.shake = 0; this.shakeSources = []; this.hs = 0; this.ts = 1; this.tsT = 0;
+    this.fx = new FX();
+    this.fx.floorY = this.gy;
+    this.dc = document.createElement('canvas');
+    this.dctx = this.dc.getContext('2d');
+    this.resize();
+    this.fx.decal = this.dctx;
+    this.fx.bloodField.resize(this.W, this.gy);
+  },
+
+  resize() {
+    const iw = innerWidth, ih = innerHeight;
+    if (!iw || !ih) return;
+    const aspect = iw / ih;
+    this.W = clamp(aspect * 540, 800, 1300);
+    const displayH = Math.min(ih, (iw * 540) / this.W);
+    const displayScale = displayH / 540;
+    this.S = Math.min(WORLD_RENDER_SCALE, displayScale * clamp(devicePixelRatio || 1, 1, 2));
+    this.cv.width = Math.round(this.W * this.S);
+    this.cv.height = Math.round(540 * this.S);
+    this.cv.style.height = displayH + 'px';
+    this.cv.style.width = (this.W * displayH) / 540 + 'px';
+    this.cv.style.top = (ih - displayH) / 2 + 'px';
+    this.minX = ARENA_EDGE;
+    this.maxX = this.W - ARENA_EDGE;
+    for (const f of this.fighters) {
+      f.minX = this.minX; f.maxX = this.maxX;
+      f.x = clamp(f.x, this.minX, this.maxX);
+    }
+    if (this.fx) { this.fx.floorY = this.gy; this.fx.bloodField.resize(this.W, this.gy); }
+    this.buildLayers();
+  },
+
+  buildLayers() {
+    const bodyScale = WORLD_RENDER_SCALE / BODY_PIXEL;
+    const headScale = WORLD_RENDER_SCALE / HEAD_PIXEL;
+    // карта рисуется один раз: дальше это просто картинка
+    this.bg = document.createElement('canvas');
+    this.bg.width = Math.ceil(this.W * bodyScale);
+    this.bg.height = Math.ceil(540 * bodyScale);
+    const bg = this.bg.getContext('2d');
+    bg.setTransform(bodyScale, 0, 0, bodyScale, 0, 0);
+    drawArena(bg, this.W, 540, this.gy);
+
+    const keep = this.dc && this.dc.width > 0 ? this.dc : null;
+    const old = document.createElement('canvas');
+    if (keep) {
+      old.width = keep.width; old.height = keep.height;
+      old.getContext('2d').drawImage(keep, 0, 0);
+    }
+    this.bodyLayer = makeLayer(this.W, bodyScale);
+    this.headLayer = makeLayer(this.W, headScale);
+    this.batLayer = makeLayer(this.W, bodyScale);
+    this.frontLayer = makeLayer(this.W, bodyScale);
+    this.fxLayer = makeLayer(this.W, bodyScale);
+    this.markLayer = makeLayer(this.W, bodyScale);
+    this.bloodLayer = makeLayer(this.W, bodyScale);
+    this.puddleMaskLayer = makeLayer(this.W, bodyScale);
+    this.reflectionLayer = makeLayer(this.W, bodyScale);
+    this.goreLayer = makeLayer(this.W, bodyScale);
+    this.bloodVersion = -1;
+    this.dc.width = Math.ceil(this.W * bodyScale);
+    this.dc.height = Math.ceil(540 * bodyScale);
+    this.dctx = this.dc.getContext('2d');
+    this.dctx.imageSmoothingEnabled = false;
+    if (keep) { this.dctx.drawImage(old, 0, 0, this.dc.width, this.dc.height); }
+    this.dctx.setTransform(bodyScale, 0, 0, bodyScale, 0, 0);
+    if (this.fx) this.fx.decal = this.dctx;
+  },
+
+  // ------------------------------------------------------------------ спавн
+  spawn(skin) {
+    const meta = SKIN_META[skin];
+    if (!meta) return null;
+    const alive = this.fighters.filter(f => f.hp > 0);
+    const free = x => alive.every(f => Math.abs(f.x - x) > 74);
+    const spots = [];
+    for (let i = 0; i < 14; i += 1) spots.push(this.W / 2 + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 86);
+    let x = spots.find(free);
+    if (x === undefined) x = this.W / 2 + rnd(-1, 1) * this.W * .3;
+    x = clamp(x, this.minX, this.maxX);
+    const nearest = alive.length
+      ? alive.reduce((a, b) => (Math.abs(a.x - x) <= Math.abs(b.x - x) ? a : b))
+      : null;
+    const dir = nearest ? (nearest.x >= x ? 1 : -1) : (x < this.W / 2 ? 1 : -1);
+    return this.spawnFighter(x, dir, skin);
+  },
+
+  spawnFighter(x, dir, skin) {
+    const meta = SKIN_META[skin] || SKIN_META[SKINS[0]];
+    const f = new Fighter({
+      fx: this.fx, gy: this.gy, minX: this.minX, maxX: this.maxX, spawnY: 620,
+      skin, col: { hex: meta.color }, x: clamp(x, this.minX, this.maxX), dir,
+      name: meta.label,
+    });
+    // Боевого союза вне семьи нет: друзья пустые, врагами считаются все.
+    f.friends = new Set();
+    f.spawn(.05);
+    this.fighters.push(f);
+    const dead = this.fighters.filter(g => g.hp <= 0);
+    if (dead.length > 6) this.removeFighter(dead[0]);
+    return f;
+  },
+
+  removeFighter(f) {
+    const index = this.fighters.indexOf(f);
+    if (index < 0) return false;
+    f.clearLamp(); f.breakChoke(); f.breakAssist();
+    this.fighters.splice(index, 1);
+    for (const other of this.fighters) {
+      if (other.chokeTarget === f || other.chokedBy === f) other.breakChoke();
+      if (other.assistTarget === f || other.assistedBy === f) other.breakAssist();
+      for (const key of ['shoveTarget', 'rollTarget', 'lastHitTarget', 'dodgedBy',
+        'overextendFor', 'flankTarget', 'lampPullTarget', 'duckTarget']) if (other[key] === f) other[key] = null;
+    }
+    return true;
+  },
+
+  clear() {
+    for (const f of [...this.fighters]) this.removeFighter(f);
+    this.fighters = [];
+    this.fx.clearBlood();
+    for (const key of ['sm', 'sp', 'gibs', 'fl', 'rg', 'marks']) this.fx[key] = [];
+    this.bloodVersion = -1;
+    this.shake = 0; this.shakeSources = []; this.hs = 0; this.ts = 1; this.tsT = 0;
+    this.dctx.save();
+    this.dctx.setTransform(1, 0, 0, 1, 0, 0);
+    this.dctx.clearRect(0, 0, this.dc.width, this.dc.height);
+    this.dctx.restore();
+  },
+
+  // ------------------------------------------------------------------ эффекты
+  shakeAt(power, x, y) {
+    if (!(power > 0) || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    this.shakeSources.push({ power, x, y });
+    if (this.shakeSources.length > 64) this.shakeSources.shift();
+    this.updateShake(0);
+  },
+
+  updateShake(dt) {
+    const cx = this.W / 2, cy = 270;
+    const radius = 480, decay = Math.exp(-Math.max(0, dt) * 9);
+    let strongest = 0;
+    for (const source of this.shakeSources) {
+      source.power *= decay;
+      const distance = Math.hypot(source.x - cx, source.y - cy);
+      const falloff = ease(clamp((radius - distance) / (radius * .65), 0, 1));
+      strongest = Math.max(strongest, source.power * falloff);
+    }
+    this.shakeSources = this.shakeSources.filter(source => source.power > .3);
+    this.shake = strongest;
+  },
+
+  hitFX(att, vic, a, x, y) {
+    this.fx.impact(x, y, att.dir, a.pw);
+    this.fx.blood(x, y, att.dir, Math.floor(5 + a.pw * 8), a.pw * .72, vic.gy);
+    this.shakeAt(1 + a.pw * 3, x, y);
+    this.hs = .035 + a.pw * .045;
+  },
+
+  ko(v, att, a) {
+    a = a || {};
+    const delayed = !a.noStagger && !a.preserveRagdoll && !a.keepRag &&
+      (a.launch || a.pw >= .4) && v.canStagger(att) && Math.random() < STAGGER_KO_CHANCE;
+    v.breakChoke(); v.breakAssist(); v.boxing = false;
+    v.shoveTarget = null; v.duckTarget = null; v.hp = 0;
+    this.koCount += 1;
+    if ((a.preserveRagdoll || a.keepRag) && v.state === 'ragdoll' && v.rag) {
+      v.rag.t = 0; v.rag.settle = 0;
+      if (!a.noBlood) this.fx.blood(v.x, v.gy - 22, att.dir, 16, .72, v.gy);
+    } else {
+      if (delayed) v.startStagger();
+      else v.toRagdoll(att.dir * (a.lvx || 320) * 1.15, (a.lvy || 520) + 150);
+      if (!a.noBlood) this.fx.blood(v.x, v.gy - v.y - 125, att.dir, 16, .72, v.gy);
+    }
+    this.ts = .32; this.tsT = .95;
+    const impact = v.rig?.pel || { x: v.x, y: v.gy - v.y - 85 };
+    this.shakeAt(15, impact.x, impact.y);
+  },
+
+  findBestOpponent(f) {
+    let best = null, bestScore = 1e9;
+    for (const o of this.fighters) {
+      if (o === f || areAllies(f, o) || o.hp <= 0 || !canSeeFighter(f, o)) continue;
+      const dist = Math.abs(o.x - f.x);
+      const vertical = f.rig && o.rig ? Math.abs(f.rig.pel.y - o.rig.pel.y) : 0;
+      const downPenalty = (o.state === 'ragdoll' || o.state === 'getup' || o.state === 'spawn') ? 460 : 0;
+      const threatening = vertical < 120 && dist < 240 && (f.x - o.x) * o.dir > 0 &&
+        (o.state === 'attack' || o.dive || o.state === 'run');
+      const score = dist + Math.min(600, vertical * .6) + downPenalty - (threatening ? 75 : 0);
+      if (score < bestScore) { bestScore = score; best = o; }
+    }
+    return best;
+  },
+
+  // ------------------------------------------------------------------ цикл
+  update(dt) {
+    if (this.paused) return;
+    this.time += dt;
+    if (this.hs > 0) { this.hs -= dt; dt *= .05; }
+    if (this.tsT > 0) { this.tsT -= dt; dt *= this.ts; if (this.tsT <= 0) this.ts = 1; }
+    this.updateShake(dt);
+
+    const alive = this.fighters.filter(f => f.hp > 0);
+    const dependent = f => ['choked', 'counter_carried'].includes(f.state) || !!f.assistedBy;
+    const order = [...this.fighters.filter(f => !dependent(f)), ...this.fighters.filter(dependent)];
+
+    for (const f of order) {
+      let opp = null;
+      if (f.hp > 0) {
+        opp = this.findBestOpponent(f);
+        const visible = this.fighters.filter(o => o === f ||
+          (!areAllies(f, o) && (!f.onBridge || canSeeFighter(f, o))));
+        f.autopilot.update(dt, f, opp, visible);
+      } else {
+        const c = f.ctrl;
+        c.mx = 0; c.jump = false; c.punch = false; c.run = false;
+        c.hop = false; c.laser = false; c.noFace = false; c.crouch = false;
+      }
+      f.update(dt, opp, this.fighters);
+    }
+    for (const f of this.fighters) {
+      if (f.state === 'choke' && f.chokeTarget?.rig) f.buildRig(0);
+    }
+
+    // Расталкивание тел: держим дистанцию, кроме захватов и перекатов.
+    const separated = new Set();
+    for (let i = 0; i < alive.length; i += 1) {
+      const A = alive[i];
+      if (A.hp <= 0 || A.y >= 60 || ['ragdoll', 'spawn', 'counter_carried', 'tactical_roll',
+        'hector_crawl', 'hector_remount'].includes(A.state)) continue;
+      for (let j = i + 1; j < alive.length; j += 1) {
+        const B = alive[j];
+        if (B.hp <= 0 || B.y >= 60 || Math.abs((A.gy - A.y) - (B.gy - B.y)) > 100 ||
+          ['ragdoll', 'spawn', 'counter_carried', 'tactical_roll', 'hector_crawl', 'hector_remount'].includes(B.state)) continue;
+        if (A.chokeTarget === B || B.chokeTarget === A || A.flankTarget === B || B.flankTarget === A ||
+          A.lampPullTarget === B || B.lampPullTarget === A || A.assistTarget === B || B.assistTarget === A) continue;
+        const dx = B.x - A.x, m = 54;
+        const penetration = m - Math.abs(dx);
+        if (penetration <= 0) continue;
+        const s = dx >= 0 ? 1 : -1, push = penetration / 2;
+        const fixedA = ['choke', 'choked', 'counter_throw'].includes(A.state);
+        const fixedB = ['choke', 'choked', 'counter_throw'].includes(B.state);
+        const ok1 = !fixedA && A.x - s * push >= A.minX && A.x - s * push <= A.maxX;
+        const ok2 = !fixedB && B.x + s * push >= B.minX && B.x + s * push <= B.maxX;
+        if (ok1 && ok2) { A.x -= s * push; B.x += s * push; separated.add(A); separated.add(B); }
+        else if (ok1) { A.x = clamp(A.x - s * push * 2, A.minX, A.maxX); separated.add(A); }
+        else if (ok2) { B.x = clamp(B.x + s * push * 2, B.minX, B.maxX); separated.add(B); }
+        if (A.vx * s > 0) A.vx = 0;
+        if (B.vx * s < 0) B.vx = 0;
+      }
+    }
+    for (const f of separated) f.buildRig(0);
+
+    this.fx.update(dt);
+    this.updateShake(0);
+  },
+
+  // ------------------------------------------------------------------ рендер
+  render() {
+    const ctx = this.ctx, S = this.S, W = this.W, H = 540;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none';
+    ctx.clearRect(0, 0, this.cv.width, this.cv.height);
+    ctx.setTransform(S, 0, 0, S, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.save();
+
+    this.updateShake(0);
+    const shakeX = this.shake > .3 ? Math.sin(this.time * 61) * this.shake : 0;
+    const shakeY = this.shake > .3 ? Math.sin(this.time * 79 + 1) * this.shake : 0;
+    ctx.translate(shakeX, shakeY);
+
+    // статичная карта
+    ctx.drawImage(this.bg, 0, 0, W, H);
+
+    // кровь на полу и лужи
+    const blood = this.fx.bloodField;
+    if (this.bloodVersion !== blood.version) {
+      clearPixelLayer(this.bloodLayer); blood.drawBase(this.bloodLayer.ctx);
+      clearPixelLayer(this.puddleMaskLayer); blood.drawReflectionMask(this.puddleMaskLayer.ctx, this.puddleMaskLayer.scale);
+      if (!blood.hasPuddles()) clearPixelLayer(this.reflectionLayer);
+      this.bloodVersion = blood.version;
+    }
+    ctx.drawImage(this.bloodLayer.canvas, 0, 0, W, H);
+    if (blood.hasPuddles(blood.ground)) {
+      clearPixelLayer(this.reflectionLayer);
+      blood.drawReflections(this.reflectionLayer.ctx, this.fighters, this.time,
+        this.puddleMaskLayer.canvas, drawReflectedFighter);
+      ctx.save(); ctx.globalAlpha = .16; ctx.drawImage(this.reflectionLayer.canvas, 0, 0, W, H); ctx.restore();
+    }
+    // следы ударов по карте (трещины, ожоги)
+    if (this.fx.marks.length) {
+      clearPixelLayer(this.markLayer);
+      this.fx.drawMarks(this.markLayer.ctx);
+      ctx.drawImage(this.markLayer.canvas, 0, 0, W, H);
+    }
+
+    const dependent = f => ['choked', 'counter_carried'].includes(f.state) || !!f.assistedBy;
+    const baseOrder = [...this.fighters.filter(f => f.hp <= 0),
+      ...this.fighters.filter(f => f.hp > 0 && !dependent(f)),
+      ...this.fighters.filter(f => f.hp > 0 && dependent(f))];
+    const fallingOrder = [...baseOrder.filter(f => !fighterStillFalling(f)),
+      ...baseOrder.filter(f => fighterStillFalling(f))];
+
+    for (const f of fallingOrder) {
+      if (!f.rig || (f.state === 'spawn' && f.sp === 0)) continue;
+      f.visible = true;
+      const paintLayer = (layer, paint, doTint = true) => {
+        clearPixelLayer(layer);
+        const q = layer.ctx;
+        q.save();
+        q.globalAlpha = 1;
+        q.globalCompositeOperation = 'source-over';
+        q.filter = 'none';
+        q.shadowBlur = 0;
+        q.imageSmoothingEnabled = false;
+        q.setTransform(layer.scale, 0, 0, layer.scale, 0, 0);
+        try { paint(q); } catch (err) { console.warn('Fighter draw recovered:', f.id, err); }
+        q.restore();
+        if (doTint && f.hp <= 0 && f.rag && f.rag.frozen && f.corpseFade > .015) {
+          q.save(); q.setTransform(1, 0, 0, 1, 0, 0);
+          q.globalCompositeOperation = 'source-atop';
+          q.globalAlpha = Math.min(.18, f.corpseFade);
+          q.fillStyle = '#17151A';
+          q.fillRect(0, 0, layer.canvas.width, layer.canvas.height);
+          q.restore();
+        }
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.filter = 'none';
+        ctx.drawImage(layer.canvas, 0, 0, W, H);
+      };
+
+      paintLayer(this.batLayer, q => drawFighterShadow(q, f), false);
+      paintLayer(this.bodyLayer, q => {
+        if (f.chair?.attached) drawWheelchairBack(q, f.chair);
+        drawFighterBody(q, f);
+      });
+      paintLayer(this.headLayer, q => drawFighterHead(q, f));
+      paintLayer(this.frontLayer, q => {
+        drawFighterFrontArm(q, f);
+        if (f.chair?.attached) drawWheelchairFront(q, f.chair);
+      });
+      // ближняя рука захвата рисуется поверх жертвы, а не за ней
+      if (f.state === 'choked' && f.chokedBy?.rig) {
+        paintLayer(this.frontLayer, q => drawFighterFrontArm(q, f.chokedBy), false);
+      } else if (f.state === 'counter_carried' && f.chokeTarget?.rig) {
+        paintLayer(this.frontLayer, q => drawFighterFrontArm(q, f.chokeTarget), false);
+      }
+    }
+
+    // эффекты, кровь в воздухе, звёздочки после нокдауна
+    clearPixelLayer(this.fxLayer);
+    for (const f of this.fighters) {
+      if (f.dizzyAlpha > .02) drawDizzyStars(this.fxLayer.ctx, f);
+    }
+    this.fx.draw(this.fxLayer.ctx);
+    ctx.drawImage(this.fxLayer.canvas, 0, 0, W, H);
+
+    ctx.restore();
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    ctx.filter = 'none'; ctx.setTransform(S, 0, 0, S, 0, 0);
+  },
+});
+
+/* ------------------------------------------------------------------ запуск */
+export function startGame() {
+  Game.init();
+  let running = true;
+  let raf = 0;
+  let last = performance.now();
+  const onResize = () => { Game.resize(); Game.render(); };
+
+  const frame = timestamp => {
+    if (!running) return;
+    raf = requestAnimationFrame(frame);
+    const dt = Math.min(.033, Math.max(0, (timestamp - last) / 1000));
+    last = timestamp;
+    if (dt > 0 && !Game.paused) {
+      Game.update(dt);
+      Game.render();
+    }
+  };
+  addEventListener('resize', onResize, { passive: true });
+  // Арена не пустует: на старте уже дерутся двое, дальше спавнит только «+».
+  Game.spawn(SKINS[0]);
+  Game.spawn(SKINS[1]);
+  Game.render();
+  raf = requestAnimationFrame(frame);
+
+  return {
+    spawn(skin) { return Game.spawn(skin); },
+    clear() { Game.clear(); Game.render(); },
+    destroy() {
+      running = false;
+      cancelAnimationFrame(raf);
+      removeEventListener('resize', onResize);
+      Game.clear();
+    },
+  };
+}

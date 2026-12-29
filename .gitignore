@@ -1,0 +1,5 @@
+node_modules/
+dist/
+tools/.sim-bundle.mjs
+.arena/
+*.log
