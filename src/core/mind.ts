@@ -17,8 +17,7 @@
  */
 import { Game } from './world';
 import { startFlourish } from './combat';
-import { clinchOf, startClinch } from './clinch';
-import { abilityReady, abilityBusy, castAbility, sofaOverhead } from './abilities';
+import { abilityReady, abilityBusy, castAbility, sofaOverhead, abilitiesOf, abilityCdLeft } from './abilities';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 const DOWN = ['ragdoll', 'getup', 'spawn'];
@@ -55,14 +54,6 @@ export function updateMind(f, dt, opp, all) {
   m.regroupT -= dt; m.regroupCD -= dt; m.baitT -= dt; m.baitCD -= dt; m.flourishCD -= dt;
   m.dragT -= dt; m.dragCD -= dt; m.pileT -= dt; m.clinchCD -= dt;
 
-  // ---- 0. Захват. Пока сцеплены, управление не отдаём никому: расстояние,
-  //         позу и колени ведёт clinch.ts, здесь только «не мешать».
-  if (clinchOf(f)) {
-    c.mx = 0; c.punch = false; c.run = false; c.jump = false;
-    c.hop = false; c.crouch = false; c.atk = undefined;
-    return true;
-  }
-
   // ---- 0b. Способность. Пока идёт жест, боец держит невидимую точку и не
   //         машет руками: управление у abilities.ts, здесь только «не мешать».
   if (abilityBusy(f)) {
@@ -94,14 +85,30 @@ export function updateMind(f, dt, opp, all) {
     }
   } else if (f.sofaT) f.sofaT = null;
 
-  // ---- 0c. Способность. Джейн роняет диван с любой дистанции, но не посреди
-  //         своей серии: она ждёт своей стойки — идёт, стоит или держит блок.
-  //         Из блока она его и бросает, выходя из защиты: полсекунды на замах.
-  if (abilityReady(f) && (st === 'idle' || st === 'run' || st === 'guard') && !clinchOf(f)) {
+  /*  ---- 0c. Способность. Джейн выгодно сначала выйти из боя: жест длится
+   *  полсекунды, и его обрывает любой пропущенный удар. Поэтому если враг
+   *  стоит вплотную — она не бросает, а пятится, набирает дистанцию и уже
+   *  оттуда швыряет кружку или зовёт диван. */
+  if (abilityReady(f) && (st === 'idle' || st === 'run' || st === 'guard')) {
     m.abilityThink = (m.abilityThink === undefined ? 0 : m.abilityThink) - dt;
-    if (m.abilityThink <= 0 && opp && opp.hp > 0 && !DOWN.includes(opp.state) && Math.abs(opp.x - f.x) < 430) {
+    const dxa = opp ? Math.abs(opp.x - f.x) : 9999;
+    if (m.abilityThink <= 0 && opp && opp.hp > 0 && !DOWN.includes(opp.state)) {
+      const tward = opp.x >= f.x ? 1 : -1;
+      const opts = abilitiesOf(f.skin).filter(a => abilityCdLeft(f, a.id) <= 0 && dxa <= a.maxRange);
+      // сначала та, которая уже достаёт с этой дистанции, и только если
+      // никакая не достаёт — отходим под самую дальнюю
+      const want = opts.find(a => dxa >= a.minRange) || null;
+      const far = opts.slice().sort((a, b) => b.minRange - a.minRange)[0] || null;
+      if (!want && far) {
+        // мало места для броска — сначала отойти
+        c.mx = -tward; c.run = true; c.punch = false; c.jump = false;
+        c.hop = false; c.crouch = false; c.atk = undefined;
+        f.dir = tward;
+        m.abilityThink = .4;
+        return true;
+      }
       m.abilityThink = .45;
-      if (castAbility(f, opp)) {
+      if (want && castAbility(f, opp, want.id)) {
         c.mx = 0; c.punch = false; c.run = false; c.jump = false;
         c.hop = false; c.crouch = false; c.atk = undefined;
         return true;
@@ -183,26 +190,6 @@ export function updateMind(f, dt, opp, all) {
     return true;
   }
 
-  // ---- 2б. Бросок. Беру того, кто сам летит на меня (его импульс работает
-  //        на бросок), того, кто потерял равновесие, и обескровленного.
-  if (live && !f.dragBody && m.tossCD <= 0 && f.y < 6 && dist < 106 && dist > 22) {
-    const chargingMe = (opp.state === 'run' || opp.state === 'dash' || opp.dive) &&
-      (f.x - opp.x) * (opp.dir || toward) > -10;
-    const offBalance = opp.state === 'push_stagger' || opp.state === 'overextend' ||
-      opp.state === 'stagger_fall';
-    const worn = opp.hp / Math.max(1, opp.maxHp || 100) < .34;
-    if ((chargingMe || offBalance || worn) && Math.random() < dt * 3.2) {
-      take();
-      f.dir = toward;
-      if (f.state !== 'idle') { c.mx = 0; return true; }   // сначала встать на ноги
-      c.atk = 6;                                          // toss
-      c.punch = true;
-      m.tossCD = rnd(4.5, 8);
-      f.attackWait = Math.max(f.attackWait, rnd(.9, 1.3));
-      return true;
-    }
-  }
-
   // ---- 3а. Свалка: на этой жертве уже висит другой — вступаю сразу, без
   //          случайного порога, и стараюсь зайти с другой стороны.
   if (live && pile && m.comboCD <= 0 && dist < 168 && dist > 36 && f.y < 6) {
@@ -213,28 +200,6 @@ export function updateMind(f, dt, opp, all) {
     m.comboI = 0; m.comboGap = rnd(0, .05);
     m.pileT = rnd(.7, 1.4);            // пока идёт свалка — не отступаю
     return true;
-  }
-
-  // ---- 2в. Клинч. Берутся только по причине: зажали в углу и уже нечем
-  //         дышать, враг обескровлен — его надо додавить вплотную, или он
-  //         сам промахнулся и открылся на дистанции хвата.
-  if (live && !f.dragBody && m.clinchCD <= 0 && opp.skin !== 'hector' && f.skin !== 'hector' &&
-      f.state === 'idle' && ['idle', 'guard', 'run', 'attack', 'hit', 'guard_recoil',
-        'overextend', 'push_stagger'].includes(opp.state) && f.y < 4 && opp.y < 4 &&
-      Math.abs(f.gy - opp.gy) < 24 && dist < 96 && dist > 14) {
-    const worn = f.hp / Math.max(1, f.maxHp || 100) < .55;         // выдохся — вяжу
-    const hurtOpp = opp.hp / Math.max(1, opp.maxHp || 100) < .45;  // враг готов — додавить
-    const beaten = (f.hits?.head || 0) + (f.hits?.body || 0) >= 3 && f.hp < f.maxHp * .8;
-    const wobbly = ['hit', 'push_stagger', 'overextend', 'guard_recoil'].includes(opp.state);
-    const chaining = opp.state === 'attack';
-    const reason = worn || beaten ? 'press' : 'smother';
-    const chance = (worn ? 1.7 : 0) + (beaten ? 2 : 0) + (hurtOpp ? 1.8 : 0) +
-      (wobbly ? 1.9 : 0) + (chaining ? .9 : 0) + .4;
-    if (chance > 0 && Math.random() < dt * chance) {
-      take();
-      if (startClinch(f, opp, reason)) { m.clinchCD = rnd(5, 9); return true; }
-      m.clinchCD = rnd(1.2, 2.4);
-    }
   }
 
   // ---- 3. Начать серию вблизи.

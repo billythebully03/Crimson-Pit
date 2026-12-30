@@ -1,8 +1,8 @@
-/*  Кадр для docs: диван накрыл врага в середине обычной свалки.
+/*  Кадр для docs: диван упал в середине обычной свалки и отбросил врага.
  *
  *  Сначала настоящая драка на четверых — она сама наносит кровь на пол, потом
- *  Джейн зовёт диван на выбранного врага, и снимаем момент, когда тот уже
- *  провалился в сиденье. Так на кадре и диван, и живая арена, а не пустая сцена.
+ *  Джейн зовёт диван на выбранного врага, и снимаем момент, когда диван уже
+ *  лежит, а жертву уносит в сторону. Так на кадре и диван, и живая арена.
  *
  *  node tools/docs-couch.mjs
  */
@@ -52,10 +52,12 @@ step(2);
 Game.clinch = null;
 console.log("before cast:", "jane", jane.state, Math.round(jane.hp), "foe", foe.state, Math.round(foe.hp),
   "dx", Math.round(Math.abs(foe.x - jane.x)), "clinched", !!Game.clinch, "casts", Game.abilities.length);
-if (!castAbility(jane, foe)) { console.log("cast failed"); process.exit(1); }
+if (!castAbility(jane, foe, 'sofa')) { console.log("cast failed"); process.exit(1); }
 
-// 3. держим пару на месте, ждём, пока жертва осядет в сиденье
+// 3. держим пару на месте, пока диван падает
 for (let k = 0; k < 60 * 2.6; k += 1) {
+  const cc = Game.abilities[0];
+  if (cc && cc.hit) break;
   if (jane.state === "idle" || jane.state === "run") jane.x = mid - 190;
   const c = Game.abilities[0];
   if (c && !c.hit) { foe.x = mid + 20; foe.y = 0; foe.vy = 0; foe.vx = 0; }
@@ -72,8 +74,10 @@ for (let k = 0; k < 60 * 2.6; k += 1) {
   }
   step();
 }
+// 4. диван лёг — отпускаем пару и ловим полёт жертвы
+for (let k = 0; k < 20; k += 1) step();
 const c0 = Game.abilities[0];
-console.log("cast:", c0 && { hit: c0.hit, missed: c0.missed, kind: c0.kind, pinned: c0.pinned, torn: c0.torn });
+console.log("cast:", c0 && { hit: c0.hit, kind: c0.kind, y: Math.round(c0.y || 0) });
 Game.render();
 writeFileSync("docs/preview.png", Game.cv.toBuffer("image/png"));
 console.log("кадр снят", "t", Game.time.toFixed(1), "foe hp", Math.round(foe.hp), "state", foe.state);

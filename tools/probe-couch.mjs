@@ -55,7 +55,7 @@ if (kill) foe.hp = 18;
 Game.abilities.length = 0;
 jane.abilityCD = 0;
 jane.state = 'idle'; jane.st = 0;
-const ok = castAbility(jane, foe);
+const ok = castAbility(jane, foe, 'sofa');
 console.log("cast", ok, "hp", foe.hp, "range", Math.abs(foe.x - jane.x));
 if (!ok) process.exit(1);
 

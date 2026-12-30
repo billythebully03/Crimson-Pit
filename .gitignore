@@ -4,3 +4,5 @@ tools/.sim-bundle.mjs
 .arena/
 *.log
 tools/.*-bundle.mjs
+tools/.spr*.mjs*
+tools/.spr-out.mjs

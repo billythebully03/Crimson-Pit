@@ -2626,6 +2626,8 @@ class Fighter{
     this.dir=v.x>=this.x?1:-1;this.chokeCD=1;this.hlBrake=0;return true;
   }
   startChoke(v){
+    // Захваты убраны из игры: никто никого не хватает за шею.
+    if(!Game.allowGrabs)return false;
     if(this.skin==='hector'||!v||areAllies(this,v)||v.hp<=0||this.hp<=0||!Game.fighters.includes(v)||!Game.fighters.includes(this)||
        v.chokedBy||this.chokeTarget)return false;
     const fromFlank=this.state==='flank'&&this.flankTarget===v&&v.state==='overextend'&&v.overextendFor===this;
@@ -2957,7 +2959,7 @@ class Fighter{
     const py=impact?impact.y:this.gy-this.y-(a.zone==='head'?166:a.zone==='torso'?122:38);
     Game.hitFX(att,this,a,px,py);
     injure(this,a.zone,a.pw);
-    if(a.toss&&this.hp>0){this.takeToss(att,a);att.tossGrip=a.holdT+.16;att.tossTarget=this;return;}
+    if(a.toss&&this.hp>0&&Game.allowGrabs){this.takeToss(att,a);att.tossGrip=a.holdT+.16;att.tossTarget=this;return;}
     if(this.hp<=0){
       Game.ko(this,att,Object.assign({},a,{noStagger:a.noStagger||!mayStagger}));return;
     }

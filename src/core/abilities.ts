@@ -1,73 +1,57 @@
 // @ts-nocheck
-/*  Способности. Пока одна — диван Патрика Джейна, но каркас общий: у каждого
- *  скина свой список, у каждой способности свой кулдаун и своя дистанция.
+/*  Способности Патрика Джейна.
  *
- *  Диван. Джейн поднимает обе руки и резко роняет их вниз — руки идут не по
- *  нарисованным позам, а по настоящей дуге вокруг грудной клетки: есть
- *  невидимая точка-аттачмент, которая едет по окружности, и IK тянет кисти к
- *  ней. Корпус не «играет анимацию», а следует за той же точкой: пока руки
- *  наверху он разгибается, на сбросе — складывается.
+ *  Каркас общий: у скина список способностей, у каждой свой кулдаун, своя
+ *  дистанция и свой жест. Жест — не набор нарисованных поз, а настоящая дуга:
+ *  есть невидимая точка-аттачмент, IK тянет к ней кисти каждый кадр, а корпус
+ *  выводится из того же числа. Поэтому жест нельзя «переиграть», он всегда
+ *  одинаковый по геометрии.
  *
- *  Через ~секунду после замаха сверху, из-за края кадра, на выбранного врага
- *  падает его любимый диван — лицом к игроку, в натуральную величину. Диван
- *  бьёт серединой: враг проваливается в сиденье по пояс, обивка рвётся, из
- *  дыры летит наполнитель. Если удар убивает — диван остаётся целым, а врага
- *  расплющивает: конечности разлетаются влево и вправо из-за дивана, кровь
- *  брызжет, тело остаётся плоской лужей.
+ *  Диван. Джейн поднимает обе руки и роняет их вниз; через ~секунду сверху
+ *  падает кожаная трёшка. Диван не протыкает врага: он просто падает, а того
+ *  отбрасывает в сторону. Если удар добивает — диван давит, и от врага
+ *  остаются куски.
  *
- *  Всё рисование дивана — в sofa-art.ts, здесь только поведение и слои.
+ *  Кружка. Джейн отходит, достаёт откуда-то со спины кружку кофе, почти не
+ *  целясь, швыряет её по дуге — и если враг далеко, подпрыгивает вместе с
+ *  броском. Кружка летит партиклами пара, при попадании разбивается на куски,
+ *  которые тают на лету, а враг отшатывается. Попала в пол — просто бьётся.
+ *
+ *  Обе способности прерываются: если Джейн успели ударить до того, как жест
+ *  доигран на 90 %, способность сгорает и ничего не происходит.
  */
 import { Game } from './world';
 import { SOFA_W, SOFA_H, SEAT, buildSofaArt } from './sofa-art';
+import { MUG_W, MUG_H, MUG_PAL, MUG_DATA } from './mug-sprite';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const rnd = (a, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
 const mix = (a, b, t) => a + (b - a) * t;
 const easeOut = t => 1 - Math.pow(1 - t, 2.2);
 
-/*  Тайминги. Жест 0.46 с, падение 0.52 с — удар приходится на 0.98 с после
- *  начала замаха, ровно «примерно через секунду». */
-const T = {
-  rise: .30,          // руки идут по дуге вверх
-  top: .06,           // короткая задержка наверху
-  slam: .12,          // резкий сброс
-  fall: .52,          // диван летит сверху
-  pin: 3.4,           // сколько враг торчит из дивана
-  hold: 1.5,          // сколько диван стоит после
-  fade: .45,          // и сколько растворяется
-};
+/*  Диван. Жест 0.48 с, падение 0.52 с — удар ровно через секунду. */
+const T = { rise: .30, top: .06, slam: .12, fall: .52, stay: 2.4, fade: .45 };
 const GESTURE = T.rise + T.top + T.slam;
-const JOLT = .16;      // подскок дивана после удара о пол
 const IMPACT_AT = GESTURE + T.fall;
+const JOLT = .16;                 // подскок дивана после удара о пол
 
-/*  Дуга замаха. Угол отмеряется в локальной системе бойца: 0 — вперёд,
- *  -pi/2 — вверх, +pi/2 — вниз. Кисти едут по одной окружности вокруг центра
- *  груди, поэтому подъём и сброс — одно и то же движение в разные стороны.
- *  Радиус и центр — единственное, что задаёт траекторию. */
+/*  Кружка. Достал (0.26) → короткий замах → бросок. */
+const M = { reach: .26, wind: .05, snap: .09 };
+const MUG_GESTURE = M.reach + M.wind + M.snap;
+const MUG_G = 900;               // тяжесть для кружки, единиц/с²
+
+/*  Дуга замаха дивана: угол в локальной системе, 0 — вперёд, -pi/2 — вверх. */
 const ARC = { from: 1.30, peak: -1.22, land: 1.05, r: 44, bendUp: .55, bendDown: .26 };
 
-function swing(t) {
-  if (t < T.rise) {
-    const u = clamp(t / T.rise, 0, 1);
-    return { ang: mix(ARC.from, ARC.peak, easeOut(u)), lift: u };
-  }
-  if (t < T.rise + T.top) return { ang: ARC.peak, lift: 1 };
-  // Сброс — не свободное падение, а рывок: движение начинается сразу, иначе
-  // первые кадры рука висит наверху и жест читается как «задумался».
-  const u = clamp((t - T.rise - T.top) / T.slam, 0, 1);
-  return { ang: mix(ARC.peak, ARC.land, Math.pow(u, .62)), lift: 1 - u };
-}
+const BAD_CAST = ['ragdoll', 'push_stagger', 'stagger_fall', 'choke', 'choked',
+  'counter_carry', 'counter_carried', 'overextend'];
 
-/*  Реестр. Способность — это описание и правило, а не таймер: живёт она в
- *  общем списке заклинаний, чтобы их могло идти несколько сразу. */
+/*  Реестр. Способность — описание и правило, а не таймер. */
 export const ABILITY_TABLE = {
-  jane: [{
-    id: 'sofa',
-    name: 'Любимый диван',
-    cooldown: 10,
-    minRange: 130,
-    maxRange: 430,
-  }],
+  jane: [
+    { id: 'mug', name: 'Кружка кофе', cooldown: 7, minRange: 110, maxRange: 360, gesture: MUG_GESTURE },
+    { id: 'sofa', name: 'Любимый диван', cooldown: 16, minRange: 170, maxRange: 520, gesture: GESTURE },
+  ],
 };
 
 export function abilitiesOf(skin) { return ABILITY_TABLE[skin] || []; }
@@ -80,87 +64,135 @@ export function castOf(f) {
   return null;
 }
 
+/*  Кулдауны живут по одной штуке на способность: пока висит диван, кружку
+ *  кинуть уже нельзя, и наоборот это тоже ограничение, а не общий таймер. */
+function cds(f) {
+  if (!f.acd) f.acd = {};
+  return f.acd;
+}
+
+export function abilityCdLeft(f, id) {
+  const c = cds(f);
+  return c[id] || 0;
+}
+
+function defOf(f, id) { return abilitiesOf(f.skin).find(a => a.id === id) || null; }
+
+/*  Какая способность сейчас уместна. Дистанция — единственный критерий:
+ *  вплотную кидают кружку, издалека зовут диван. */
+export function pickAbility(f, v) {
+  if (!f || !v) return null;
+  const dx = Math.abs(v.x - f.x);
+  const list = abilitiesOf(f.skin);
+  const ready = list.filter(a => abilityCdLeft(f, a.id) <= 0 && dx >= a.minRange && dx <= a.maxRange);
+  if (!ready.length) return null;
+  // сначала то, что дальше по дистанции бьёт
+  ready.sort((a, b) => b.minRange - a.minRange);
+  return ready[0];
+}
+
 // Пока идёт жест, боец не дерётся: он ведёт аттачмент.
 export function abilityBusy(f) {
   const c = castOf(f);
-  return !!c && c.t < GESTURE;
+  return !!c && c.t < (c.def.gesture || GESTURE);
 }
 
-/*  Над этим бойцом сейчас падает диван? Возвращает запись заклинания и центр
- *  падения. Нужно рефлексу в mind.ts: из-под дивана можно уйти, если не
- *  поздно и если ты не в середине удара. */
-export function sofaOverhead(f) {
-  const list = Game.abilities;
-  if (!list || !list.length || !f) return null;
-  for (let i = 0; i < list.length; i += 1) {
-    const c = list[i];
-    if (c.hit || c.t < GESTURE || c.caster === f || !c.victim) continue;
-    const cx = c.x + SOFA_W / 2;
-    if (Math.abs(f.x - cx) < 170) return { c, cx };
-  }
-  return null;
-}
-
+/*  Джейн может звать способность, если она на ногах, не в захвате и не
+ *  посреди своей же серии: чтобы кинуть — надо выйти из боя. */
 export function abilityReady(f) {
   if (!f || f.hp <= 0) return false;
   if (!abilitiesOf(f.skin).length) return false;
-  return (f.abilityCD || 0) <= 0;
+  if ((f.abilityCD || 0) > 0) return false;
+  if (castOf(f)) return false;
+  if (Game.clinch) return false;
+  if (BAD_CAST.includes(f.state)) return false;
+  return true;
 }
 
 function validTarget(f, v) {
   if (!v || v === f || v.hp <= 0) return false;
   if (['ragdoll', 'getup', 'spawn', 'choked', 'counter_carried', 'hector_crawl'].includes(v.state)) return false;
   if (Math.abs(v.gy - f.gy) > 60) return false;
-  const dx = Math.abs(v.x - f.x);
-  return dx >= 84 && dx <= 430;
+  return true;
 }
 
 /*  Запуск. Возвращает true, если способность действительно пошла. */
-export function castAbility(f, v) {
+export function castAbility(f, v, forceId) {
   if (!abilityReady(f) || !validTarget(f, v)) return false;
-  if (castOf(f) || Game.clinch) return false;
-  const def = abilitiesOf(f.skin)[0];
+  const def = forceId ? defOf(f, forceId) : pickAbility(f, v);
   if (!def) return false;
-  f.abilityCD = def.cooldown;
+  const dx = Math.abs(v.x - f.x);
+  if (dx < def.minRange || dx > def.maxRange) return false;
+  const c = {
+    id: def.id, def, caster: f, victim: v, dir: v.x >= f.x ? 1 : -1, t: 0,
+    hp0: f.hp, done: false,
+  };
+  if (def.id === 'sofa') startSofa(c); else startMug(c);
+  Game.abilities.push(c);
+  cds(f)[def.id] = def.cooldown;
+  f.abilityCD = 1.1;
   // из блока боец выходит сам: жест не совместить с закрытой стойкой
   if (f.state === 'guard' || f.state === 'guard_recoil') { f.state = 'idle'; f.st = 0; }
-  const dir = v.x >= f.x ? 1 : -1;
-  f.dir = dir;
-  const c = {
-    def, caster: f, victim: v, dir, t: 0,
-    x: v.x - SOFA_W / 2,
-    gy: v.gy,
-    y: -SOFA_H - 40,            // откуда падает: за верхним краем кадра
-    drop: 0, rot: -.16, hopT: 0, stay: 0,
-    hit: false, missed: false,
-    torn: false, pinned: false, released: false,
-    kind: null, squash: 0, alpha: 1, life: 0,
-    bits: [],                   // наполнитель
-    bloodT: 0,
-  };
-  Game.abilities.push(c);
-  Game.dustBurst(f.x + dir * 8, f.gy, .35, 0);
+  f.dir = c.dir;
+  Game.dustBurst(f.x + c.dir * 8, f.gy, .28, 0);
   return true;
 }
 
 export function resetAbilities() {
   Game.abilities = [];
   debris.length = 0;
+  shards.length = 0;
 }
 
-/*  Дыра в подушке и уровень, на котором враг проваливается внутрь: середина
- *  сиденья в координатах спрайта (SEAT.x, SEAT.y) — то же место, что и в арте. */
-const seatHole = c => ({ x: c.x + SEAT.x, y: c.gy - SOFA_H + SEAT.y });
+/*  ── общий слой: жест ───────────────────────────────────────────────────── */
 
-/*  Приземление. Удар тяжёлый: пыль идёт волной по всей ширине, диван
- *  подпрыгивает на пару пикселей и садится, а жертва может оказаться в дыре,
- *  под краем (тогда её сбивает в сторону) или вообще не под диваном. */
+/*  Прерывание. Жест сгорает, если Джейн успели ударить до 90 % анимации:
+ *  чуть-чуть не доиграла — и никакого дивана, только пустые руки. */
+function interrupted(c) {
+  const f = c.caster;
+  if (!f || f.hp <= 0) return true;
+  if (f.hp < c.hp0 - .5) return true;
+  return BAD_CAST.includes(f.state);
+}
+
+function cancel(c) {
+  const f = c.caster;
+  if (f) {
+    // сгоревшая способность уходит в короткий, а не полный кулдаун
+    cds(f)[c.id] = Math.min(cds(f)[c.id] || 0, 3.5);
+    f.abilityCD = .8;
+    Game.dustBurst(f.x + c.dir * 10, f.gy, .2, 0);
+  }
+}
+
+/*  ── диван ─────────────────────────────────────────────────────────────── */
+
+function startSofa(c) {
+  const v = c.victim;
+  c.x = v.x - SOFA_W / 2;
+  c.gy = v.gy;
+  c.y = -SOFA_H - 40;            // откуда падает: за верхним краем кадра
+  c.drop = 0;
+  c.rot = -.16;
+  c.hopT = 0;
+  c.hit = false;
+  c.kind = null;
+  c.squash = 0;
+  c.alpha = 1;
+  c.life = 0;
+  c.bits = [];
+  c.bloodT = 0;
+}
+
+/*  Приземление: диван падает, пыль идёт волной, жертву отбрасывает. Диван не
+ *  рвётся и никого не протыкает — он просто очень тяжёлый. */
 function landSofa(c) {
   c.y = c.gy - SOFA_H;
   c.rot = 0;
   c.hit = true;
   c.squash = 1;
   c.hopT = JOLT;
+  c.life = 0;
   const cx = c.x + SOFA_W / 2;
   for (let i = 0; i < 3; i += 1) {
     const dx = c.x + SOFA_W * (i + .5) / 3;
@@ -170,152 +202,74 @@ function landSofa(c) {
 
   const v = c.victim;
   const dx = v ? Math.abs(v.x - cx) : 999;
-  const caught = v && v.hp > 0 && dx < 46;
-  c.stay = caught ? T.pin + T.hold : 2.2;
-
-  if (!caught) {
-    c.missed = true;
-    // из пасти выбивает набивку — даже когда в диван никого не поймали
-    for (let i = 0; i < 7; i += 1) {
-      c.bits.push({ x: cx + rnd(-18, 18), y: c.gy - 46, vx: rnd(-80, 80), vy: rnd(-130, -40), life: rnd(1.4, 2.6), max: 2.6, r: rnd(1.2, 2.4), fluff: true });
-    }
-    // Край дивана — тоже удар. Кто не успел отойти, того сбивает в сторону:
-    // диван не «промахивается», он бьёт не серединой, а краем.
-    if (v && v.hp > 0 && dx < 128 && ['idle', 'run', 'guard', 'hit'].includes(v.state) && v.y < 40) {
-      c.kind = 'clip';
-      const away = v.x >= cx ? 1 : -1;
-      v.hp = Math.max(0, v.hp - 9);
-      Game.fx.blood(v.x, v.gy - 60, away, 4, .3, v.gy);
-      if (v.hp <= 0) Game.ko(v, c.caster, {});
-      else {
-        v.breakChoke(); v.breakAssist();
-        v.toRagdoll(away * 330, -260);
-        if (v.rag) v.rag.t = Math.min(v.rag.t || 0, 1.2);
-      }
-      Game.dustBurst(v.x, v.gy, .35, away * .5);
+  if (!v || v.hp <= 0 || dx > 74) {
+    // мимо: из пасти выбивает набивку, больше ничего
+    c.kind = 'miss';
+    for (let i = 0; i < 6; i += 1) {
+      c.bits.push({
+        x: cx + rnd(-16, 16), y: c.gy - 48, vx: rnd(-80, 80), vy: rnd(-130, -40),
+        life: rnd(1.4, 2.6), max: 2.6, r: rnd(1.2, 2.4), fluff: true,
+      });
     }
     return;
   }
 
-  // Урон. Диван тяжёлый: четверть здоровья снимается сразу.
+  const away = (v.x - cx >= 0 ? 1 : -1) || c.dir;
   v.hp = Math.max(0, v.hp - 26);
-  Game.fx.blood(cx + rnd(-6, 6), c.gy - 56, c.dir, 7, .42, c.gy);
-
-  if (v.hp <= 0) { c.kind = 'kill'; flatten(c, v); }
-  else { c.kind = 'pin'; c.torn = true; c.stay = T.pin + T.hold; pin(c, v); }
-}
-
-/*  Нелетальный удар: враг проваливается в сиденье по пояс. Тело ведётся
- *  регдоллом — точки стягиваются к целям пружиной, поэтому он именно оседает
- *  в диван вместе с ударом, а не телепортируется туда. */
-function pin(c, v) {
-  c.pinned = true;
-  if (v.state !== 'ragdoll' || !v.rag) v.toRagdoll(0, 0, true);
-  if (!v.rag) return;
-  v.rag.t = 0; v.rag.settle = 0;
-  v.rag.sleeping = true;            // солвер не дёргает тело, пока мы его держим
-  v.stunScale = 2.2;                // встаёт заметно дольше обычного
-  v.fastGetup = false;
-  const h = seatHole(c);
-  for (let i = 0; i < 14; i += 1) {
-    c.bits.push({
-      x: h.x + rnd(-10, 10), y: h.y + rnd(-4, 6),
-      vx: rnd(-120, 120) + c.dir * 30, vy: rnd(-190, -50),
-      life: rnd(1.6, 3), max: 3, r: rnd(1.2, 2.6), fluff: true,
-    });
+  Game.fx.blood(v.x, v.gy - 90, away, 6, .4, v.gy);
+  if (v.hp <= 0) {
+    c.kind = 'kill';
+    flatten(c, v);
+    return;
   }
+  // Живой: его не вбивает в сиденье, а отбрасывает от дивана.
+  c.kind = 'knock';
+  v.breakChoke(); v.breakAssist();
+  // Отбрасывает в сторону и вверх: в движке положительная vy — это вверх.
+  v.toRagdoll(away * 520, 340);
+  Game.dustBurst(v.x, v.gy, .35, away * .5);
 }
 
-/*  Куда тянется тело внутри дивана. Таз ровно на линии пасти (SEAT.y) —
- *  поэтому «по пояс» читается буквально: ниже талии снаружи ничего нет.
- *  Корпус держится прямым (спина к спинке), голова над спинкой, локти широко
- *  на валики, кисти вцепились в кромку сиденья, ноги сложены в темноте. */
-function pinTargets(c) {
-  const h = seatHole(c);
-  const d = c.dir;
-  return {
-    // корпус прямой, спина к спинке: таз на линии пасти, голова над диваном
-    pel: { x: h.x, y: h.y - 2 },
-    neck: { x: h.x + d * 3, y: h.y - 46 },
-    head: { x: h.x + d * 7, y: h.y - 66 },
-    // ближняя рука вскинулась над головой — он машет, а не сидит на диване
-    eN: { x: h.x + d * 31, y: h.y - 60 },
-    wN: { x: h.x + d * 40, y: h.y - 84 },
-    // дальняя ушла в диван целиком: её и не видно — это и продаёт «внутри»
-    eF: { x: h.x - d * 22, y: h.y - 6 },
-    wF: { x: h.x - d * 30, y: h.y + 8 },
-    // ноги поджаты в темноте: ниже царги дивана просвет, оттуда торчали бы
-    // ботинки, поэтому колени и стопы держим выше её кромки
-    kN: { x: h.x + d * 15, y: h.y + 16 },
-    aN: { x: h.x + d * 7, y: h.y + 26 },
-    kF: { x: h.x - d * 13, y: h.y + 18 },
-    aF: { x: h.x - d * 5, y: h.y + 28 },
-  };
-}
-
-function holdPin(c, dt) {
+function sofaTick(c, dt) {
+  const f = c.caster;
   const v = c.victim;
-  if (!v || !v.rag) { release(c); return; }
-  const tg = pinTargets(c);
-  const k = 1 - Math.pow(1 - .5, dt * 60);
-  const wig = Math.sin(c.t * 9.3) * 1.6 + Math.sin(c.t * 3.1) * 1.1;
-  for (const key in tg) {
-    const p = v.rag.p[key];
-    if (!p) continue;
-    const t = tg[key];
-    const wobble = (key === 'head' || key === 'wN' || key === 'wF') ? wig * .35 : 0;
-    p.x += (t.x + wobble - p.x) * k;
-    p.y += (t.y + (key === 'head' ? wig * .35 : 0) - p.y) * k;
-    p.px = p.x; p.py = p.y;
+
+  if (c.t < GESTURE && f && f.hp > 0) {
+    f.dir = c.dir;
+    f.ctrl.noFace = true;
+    f.ctrl.mx = 0; f.ctrl.run = false; f.ctrl.jump = false;
+    f.ctrl.hop = false; f.ctrl.crouch = false; f.ctrl.punch = false;
+    f.vx *= .5;
+    if (interrupted(c) && c.t < GESTURE * .9) { cancel(c); return 'cancel'; }
   }
-  // счётчики регдолла держим на нуле, иначе ядро начнёт подъём
-  v.rag.t = 0; v.rag.settle = 0;
-  v.x = clamp(v.rag.p.pel.x, v.minX, v.maxX);
-  v.dir = c.dir;
-  c.bloodT -= dt;
-  if (c.bloodT <= 0) {
-    c.bloodT = rnd(.35, .8);
-    const h = seatHole(c);
-    Game.fx.drip(h.x + rnd(-10, 10), c.gy - 24, c.gy, false, c.dir * 4);
+
+  if (!c.hit && c.t >= GESTURE) {
+    const u = clamp((c.t - GESTURE) / T.fall, 0, 1);
+    c.drop = u;
+    c.y = mix(-SOFA_H - 40, c.gy - SOFA_H, u * u);
+    c.rot = -.16 * (1 - u) * (1 - u);
   }
+  if (!c.hit && c.t >= IMPACT_AT) landSofa(c);
+
+  if (c.hit) {
+    c.life += dt;
+    if (c.squash > 0) c.squash = Math.max(0, c.squash - dt * 9);
+    if (c.hopT > 0) c.hopT = Math.max(0, c.hopT - dt);
+    const out = T.stay;
+    if (c.life > out) c.alpha = Math.max(0, 1 - (c.life - out) / T.fade);
+    if (c.alpha <= 0) { if (c.kind === 'miss') missDecal(c); return 'done'; }
+  }
+  updateBits(c, dt);
+  return null;
 }
 
-function release(c) {
-  const v = c.victim;
-  c.pinned = false;
-  c.released = true;
-  if (!v || !v.rag) return;
-  v.rag.sleeping = false;
-  v.rag.wake();
-  v.stunScale = 2.2;
-  v.rag.launch(c.dir * 70, -30);      // вываливается вперёд, на пол
-  v.rag.t = 0; v.rag.settle = 0;
+/*  Пятно на полу после промаха: пыль и капли, не кровь. */
+function missDecal(c) {
+  Game.fx.pool(c.x + SOFA_W / 2, c.gy + 4, 5);
 }
 
-/*  Затуплённая кровь на куске тела: тот же приём, что в ядре для ран. */
-const stainCache = new WeakMap();
-function stained(spr) {
-  if (!spr) return null;
-  let c = stainCache.get(spr);
-  if (c) return c;
-  c = document.createElement('canvas');
-  c.width = spr.width; c.height = spr.height;
-  const g = c.getContext('2d');
-  g.imageSmoothingEnabled = false;
-  g.drawImage(spr, 0, 0);
-  // кровь только полосой у среза, а не по всему куску: рукав и кисть должны
-  // остаться собой, иначе кусок читается красным кирпичом
-  g.globalCompositeOperation = 'source-atop';
-  g.globalAlpha = .8; g.fillStyle = '#8c1724';
-  g.fillRect(0, 0, c.width, Math.max(2, Math.round(c.height * .16)));
-  g.globalAlpha = .35; g.fillStyle = '#4d0912';
-  g.fillRect(Math.floor(c.width * .2), Math.round(c.height * .5), Math.ceil(c.width * .6), Math.ceil(c.height * .2));
-  stainCache.set(spr, c);
-  return c;
-}
-
-/*  Смертельный удар: диван не рвётся. Врага расплющивает насмерть — тело
- *  исчезает под сиденьем, а руки и ноги летят влево и вправо из-за дивана. */
+/*  Смертельный удар: диван не рвётся, врага расплющивает — тело исчезает под
+ *  сиденьем, а руки и ноги летят влево и вправо из-за дивана. */
 function flatten(c, v) {
   const cx = c.x + SOFA_W / 2;
   v.hp = 0;
@@ -325,7 +279,7 @@ function flatten(c, v) {
   Game.koCount += 1;
 
   const S = Game.skinSprites && Game.skinSprites[v.skin];
-  const hy = c.gy - 50;
+  const hy = c.gy - 56;
   const plan = [
     { part: 'uArmF', side: -1, up: -200, sp: 330 },
     { part: 'lArmF', side: -1, up: -110, sp: 280 },
@@ -352,17 +306,224 @@ function flatten(c, v) {
       rest: false,
     });
   }
-  // голова остаётся под диваном — её видно только по брызгам
   Game.fx.headFragments(cx, hy - 46, c.dir, v, c.gy);
   for (let i = 0; i < 5; i += 1) Game.fx.blood(cx + rnd(-10, 10), hy + rnd(-10, 14), c.dir, 9, .85, c.gy);
   Game.fx.pool(cx, c.gy + rnd(3, 8), 9);
   Game.dustBurst(cx, c.gy, .65, 0);
-  // расплющенное тело остаётся под диваном плоской лужей
   debris.push({ pancake: true, x: cx, y: c.gy, w: 54, dir: c.dir });
 }
 
-/*  Куски живут отдельно от заклинания: диван растает, а руки и ноги останутся
- *  на полу до конца боя. */
+/*  ── кружка ─────────────────────────────────────────────────────────────── */
+
+function startMug(c) {
+  const f = c.caster;
+  const v = c.victim;
+  c.gy = f.gy;
+  c.dx0 = Math.abs(v.x - f.x);
+  c.jump = c.dx0 > 280;              // далеко — бросает с подскоком
+  c.aim = { x: v.x, y: v.gy - 108 }; // почти не целится: точка берётся по корпусу
+  c.proj = null;
+  c.steamT = 0;
+  c.impact = null;
+}
+
+function mugTick(c, dt) {
+  const f = c.caster;
+  const v = c.victim;
+
+  if (c.t < MUG_GESTURE && f && f.hp > 0) {
+    f.dir = c.dir;
+    f.ctrl.noFace = true;
+    f.ctrl.mx = 0; f.ctrl.run = false;
+    f.ctrl.punch = false; f.ctrl.crouch = false;
+    f.vx *= .55;
+    if (interrupted(c) && c.t < MUG_GESTURE * .9) { cancel(c); return 'cancel'; }
+  }
+
+  /*  Момент броска: кружка вылетает из кисти. Траектория считается честно —
+   *  время полёта выбирается по дистанции, скорость добирается из баллистики.
+   *  «Почти не целится» — это разброс по скорости, а не снайперский расчёт. */
+  if (!c.proj && !c.thrown && c.t >= M.reach + M.wind) {
+    c.thrown = true;
+    c.proj = launchMug(c);
+    if (c.jump && f) {
+      // Дальний бросок — с подскоком: Патрик прыгает вместе с кружкой.
+      // В движке высота своя: y — высота над землёй, положительная скорость
+      // — вверх, поэтому startJump() честнее, чем трогать vy руками.
+      if (f.startJump) f.startJump();
+      else { f.vy = 470; f.y = Math.max(.5, f.y + .5); }
+      Game.dustBurst(f.x - c.dir * 6, f.gy, .3, 0);
+    }
+  }
+
+  if (c.proj) {
+    const p = c.proj;
+    p.vy += MUG_G * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.rot += p.spin * dt;
+    // пар: кружка горячая, и она парит всю дорогу
+    c.steamT -= dt;
+    if (c.steamT <= 0) {
+      c.steamT = .02;
+      steam.push({
+        x: p.x + rnd(-3, 3), y: p.y - 8, vx: rnd(-14, 14) - p.vx * .05, vy: rnd(-40, -16),
+        life: rnd(.3, .7), max: .7, r: rnd(1.2, 3.4),
+      });
+    }
+
+    // попадание: корпус врага — это прямоугольник от колен до головы
+    const near = v && v.hp > 0 && Math.abs(p.x - v.x) < 20 &&
+      p.y > v.gy - v.y - 190 && p.y < v.gy - v.y - 16 && v.canBeHit && v.canBeHit();
+    if (near) { mugHit(c, v, p); return null; }
+    if (p.y >= (c.gy || Game.gy) - 2) { mugFloor(c, p); return null; }
+    if (p.x < Game.minX - 60 || p.x > Game.maxX + 60 || p.y < -40) { c.proj = null; return 'done'; }
+  }
+  if (c.impact && c.impact.t > 0) {
+    c.impact.t -= dt;
+    if (c.impact.t <= 0) return 'done';
+  }
+  return null;
+}
+
+function launchMug(c) {
+  const f = c.caster;
+  const R = f && f.rig;
+  const hand = R && (R.wN || R.hN);
+  const sx = hand ? hand.x : f.x + c.dir * 12;
+  const sy = hand ? hand.y : f.gy - 130;
+  const tx = c.aim.x + rnd(-14, 14);          // разброс по цели
+  const ty = c.aim.y + rnd(-10, 10);
+  const dx = tx - sx;
+  const dist = Math.abs(dx);
+  // дальше — дольше летит; прыжок добавляет скорости. Разброс — во времени
+  // полёта, а не в наводке: он всё равно летит в корпус, просто чуть мимо.
+  const fly = clamp(dist / (c.jump ? 700 : 620), .18, .8) * rnd(.94, 1.06);
+  return {
+    x: sx, y: sy,
+    vx: dx / fly,
+    vy: (ty - sy) / fly - .5 * MUG_G * fly,
+    rot: rnd(-.4, .4),
+    spin: c.dir * rnd(9, 16),
+    t: 0,
+  };
+}
+
+/*  Попадание. Урон, отшатывание назад (на ногах, а не в нокдаун), кофе и
+ *  пар, и кружка разлетается осколками. */
+function mugHit(c, v, p) {
+  c.proj = null;
+  c.impact = { x: p.x, y: p.y, t: .9 };
+  const away = c.dir;
+  v.hp = Math.max(0, v.hp - 8);
+  shatter(p.x, p.y, c.dir);
+  Game.fx.blood(p.x, p.y, away, 3, .22, c.gy);
+  if (v.hp <= 0) {
+    Game.ko(v, c.caster, { pw: .5 });
+    return;
+  }
+  backpedal(v, away);
+}
+
+function mugFloor(c, p) {
+  c.proj = null;
+  c.impact = { x: p.x, y: c.gy, t: .8 };
+  shatter(p.x, c.gy - 2, c.dir);
+}
+
+/*  Отшатывание: тот же push_stagger, что у движка после толчка, только
+ *  поставленный из способности — враг пятится, но не падает. */
+function backpedal(v, dir) {
+  if (!v || v.hp <= 0) return;
+  v.breakChoke(); v.breakAssist();
+  v.boxing = false;
+  v.lampPullTarget = null; v.shoveTarget = null; v.duckTarget = null; v.rollTarget = null;
+  v.bodyJump = false; v.dive = false; v.kickExt = 0; v.lz = null;
+  v.rearPush = true;
+  v.staggerDir = dir;
+  v.dir = dir;
+  v.staggerDur = rnd(.45, .7);
+  v.shoveWillFall = false;
+  v.state = 'push_stagger';
+  v.st = 0;
+  v.vx = dir * 165;
+  v.vy = 0; v.y = 0; v.invT = 0;
+}
+
+/*  Осколки: разлетаются и тают на лету. */
+const shards = [];
+function shatter(x, y, dir) {
+  const cols = ['#dfeef4', '#bfd7e0', '#519db8', '#478ca8', '#3a7492'];
+  for (let i = 0; i < 13; i += 1) {
+    const a = rnd(-2.5, .6);
+    const sp = rnd(70, 240);
+    shards.push({
+      x: x + rnd(-3, 3), y: y + rnd(-4, 4),
+      vx: Math.cos(a) * sp * dir * .8 + rnd(-40, 40),
+      vy: Math.sin(a) * sp - rnd(30, 110),
+      rot: rnd(0, 6.28), vr: rnd(-14, 14),
+      w: rnd(2, 5), h: rnd(1.6, 4),
+      life: rnd(.55, 1.1), max: 1.1,
+      c: cols[i % cols.length],
+    });
+  }
+  for (let i = 0; i < 6; i += 1) {
+    steam.push({
+      x: x + rnd(-6, 6), y: y + rnd(-6, 4), vx: rnd(-40, 40), vy: rnd(-46, -14),
+      life: rnd(.4, .8), max: .8, r: rnd(1.6, 3.2),
+    });
+  }
+  Game.fx.pool && null;
+}
+function updateShards(dt) {
+  for (let i = shards.length - 1; i >= 0; i -= 1) {
+    const p = shards[i];
+    p.life -= dt;
+    if (p.life <= 0) { shards.splice(i, 1); continue; }
+    p.vy += MUG_G * dt * .8;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.rot += p.vr * dt;
+    const floor = Game.gy - 1;
+    if (p.y > floor) { p.y = floor; p.vy *= -.3; p.vx *= .6; p.vr *= .5; }
+  }
+}
+
+/*  Пар. Отдельный список: он живёт и после того, как способность ушла. */
+const steam = [];
+function updateSteam(dt) {
+  for (let i = steam.length - 1; i >= 0; i -= 1) {
+    const s = steam[i];
+    s.life -= dt;
+    if (s.life <= 0) { steam.splice(i, 1); continue; }
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.vy -= 20 * dt;
+    s.vx *= .98;
+  }
+}
+
+/*  ── куски тела после дивана ────────────────────────────────────────────── */
+
+const stainCache = new WeakMap();
+function stained(spr) {
+  if (!spr) return null;
+  let c = stainCache.get(spr);
+  if (c) return c;
+  c = document.createElement('canvas');
+  c.width = spr.width; c.height = spr.height;
+  const g = c.getContext('2d');
+  g.imageSmoothingEnabled = false;
+  g.drawImage(spr, 0, 0);
+  g.globalCompositeOperation = 'source-atop';
+  g.globalAlpha = .8; g.fillStyle = '#8c1724';
+  g.fillRect(0, 0, c.width, Math.max(2, Math.round(c.height * .16)));
+  g.globalAlpha = .35; g.fillStyle = '#4d0912';
+  g.fillRect(Math.floor(c.width * .2), Math.round(c.height * .5), Math.ceil(c.width * .6), Math.ceil(c.height * .2));
+  stainCache.set(spr, c);
+  return c;
+}
+
 const debris = [];
 
 function updateDebris(dt, gy) {
@@ -408,76 +569,59 @@ function updateBits(c, dt) {
   }
 }
 
+/*  ── тик ───────────────────────────────────────────────────────────────── */
+
 export function abilityTick(dt) {
   for (const f of Game.fighters) {
-    // первый раз — не сразу: способность не открывает бой, а ждёт своего места
-    if (f.abilityCD === undefined) f.abilityCD = abilitiesOf(f.skin).length ? rnd(2, 6) : 0;
+    if (f.abilityCD === undefined) f.abilityCD = abilitiesOf(f.skin).length ? rnd(3, 7) : 0;
     if (f.abilityCD > 0) f.abilityCD = Math.max(0, f.abilityCD - dt);
+    if (!abilitiesOf(f.skin).length) continue;
+    const m = cds(f);
+    for (const id in m) if (m[id] > 0) m[id] = Math.max(0, m[id] - dt);
   }
+
   const list = Game.abilities;
-  if (!list || !list.length) { updateDebris(dt, Game.gy); return; }
-  for (let i = list.length - 1; i >= 0; i -= 1) {
-    const c = list[i];
-    c.t += dt;
-    const f = c.caster;
-    const v = c.victim;
-
-    // замах: боец стоит и ведёт невидимую точку
-    if (c.t < GESTURE && f && f.hp > 0) {
-      f.dir = c.dir;
-      f.ctrl.noFace = true;
-      f.ctrl.mx = 0; f.ctrl.run = false; f.ctrl.jump = false;
-      f.ctrl.hop = false; f.ctrl.crouch = false; f.ctrl.punch = false;
-      f.vx *= .5;
+  if (list && list.length) {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const c = list[i];
+      c.t += dt;
+      const res = c.id === 'sofa' ? sofaTick(c, dt) : mugTick(c, dt);
+      if (res === 'cancel') { list.splice(i, 1); continue; }
+      if (res === 'done' || c.t > 30) { list.splice(i, 1); continue; }
     }
-
-    /*  Падение. Диван не доводится за жертвой: он летит туда, куда его
-     *  позвали, поэтому отбежать — рабочий план. Приходит чуть наклонённым и
-     *  выравнивается к полу, тень на полу под ним растёт. */
-    if (!c.hit && c.t >= GESTURE) {
-      const u = clamp((c.t - GESTURE) / T.fall, 0, 1);
-      c.drop = u;
-      c.y = mix(-SOFA_H - 40, c.gy - SOFA_H, u * u);
-      c.rot = -.16 * (1 - u) * (1 - u);
-    }
-    if (!c.hit && c.t >= IMPACT_AT) landSofa(c);
-
-    if (c.hit) {
-      c.life += dt;
-      if (c.squash > 0) c.squash = Math.max(0, c.squash - dt * 9);
-      if (c.hopT > 0) c.hopT = Math.max(0, c.hopT - dt);
-      if (c.pinned) {
-        if (!v || v.hp <= 0) release(c);
-        else if (c.life > T.pin) release(c);
-        else holdPin(c, dt);
-      }
-      const out = c.stay || T.pin + T.hold;
-      if (c.life > out) c.alpha = Math.max(0, 1 - (c.life - out) / T.fade);
-      if (c.alpha <= 0) {
-        if (c.kind === 'pin') decal(c);
-        list.splice(i, 1);
-        continue;
-      }
-    }
-    updateBits(c, dt);
   }
   updateDebris(dt, Game.gy);
+  updateShards(dt);
+  updateSteam(dt);
 }
 
-/*  После нелетального удара на полу остаётся тёмное пятно — кровь ушла в
- *  бетон арены через общую кровь, а не поверх неё. */
-function decal(c) {
-  const h = seatHole(c);
-  Game.fx.pool(h.x, c.gy + 4, 6);
-  Game.fx.blood(h.x, c.gy - 6, c.dir, 3, .18, c.gy);
-}
+/*  ── отрисовка ──────────────────────────────────────────────────────────── */
 
-// --------------------------------------------------------------- отрисовка
-// Та же пиксельная сетка, что у бойцов: слой в половинном масштабе, потом
-// растягивается вдвое — пиксель остаётся крупным, как у персонажей.
 const PIXEL = .5;
 let art = null;
 const sofaArt = () => (art || (art = buildSofaArt()));
+
+let mugCanvas = null;
+function mugArt() {
+  if (mugCanvas) return mugCanvas;
+  const cv = document.createElement('canvas');
+  cv.width = MUG_W; cv.height = MUG_H;
+  const g = cv.getContext('2d');
+  const bin = atob(MUG_DATA);
+  const img = g.createImageData(MUG_W, MUG_H);
+  for (let i = 0; i < MUG_W * MUG_H; i += 1) {
+    const p = bin.charCodeAt(i);
+    if (!p) continue;
+    const c = MUG_PAL[p];
+    img.data[i * 4] = parseInt(c.slice(1, 3), 16);
+    img.data[i * 4 + 1] = parseInt(c.slice(3, 5), 16);
+    img.data[i * 4 + 2] = parseInt(c.slice(5, 7), 16);
+    img.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  mugCanvas = cv;
+  return cv;
+}
 
 function paintLayer(ctx, draw) {
   if (!Game.abilityLayer) {
@@ -506,20 +650,9 @@ function paintLayer(ctx, draw) {
   ctx.restore();
 }
 
-function drawShadow(g, c) {
-  const u = c.hit ? 1 : clamp(c.drop, 0, 1);
-  const w = SOFA_W * .5 * (.34 + u * .66);
-  g.globalAlpha = (.14 + .34 * u) * c.alpha;
-  g.fillStyle = '#000';
-  g.beginPath();
-  g.ellipse(c.x + SOFA_W / 2, c.gy - 2, w, 5 + 6 * u, 0, 0, Math.PI * 2);
-  g.fill();
-  g.globalAlpha = 1;
-}
-
 function drawSofa(g, c, front) {
   const A = sofaArt();
-  const img = front ? (c.torn ? A.torn : A.front) : A.back;
+  const img = front ? A.front : A.back;
   const squash = c.squash > 0 ? 1 - c.squash * .06 : 1;
   const hop = c.hopT > 0 ? Math.sin((1 - c.hopT / JOLT) * Math.PI) * 4.5 : 0;
   const rot = c.rot || 0;
@@ -527,7 +660,6 @@ function drawSofa(g, c, front) {
   g.globalAlpha = c.alpha;
   g.imageSmoothingEnabled = false;
   if (rot) {
-    // наклон вокруг нижней кромки: диван «встаёт» на пол, а не висит
     g.save();
     g.translate(x + SOFA_W / 2, y + SOFA_H);
     g.rotate(rot);
@@ -544,7 +676,7 @@ function drawSofa(g, c, front) {
 function drawBits(g, c) {
   for (const b of c.bits) {
     if (b.life <= 0) continue;
-    g.globalAlpha = clamp(b.life / .5, 0, 1) * c.alpha;
+    g.globalAlpha = clamp(b.life / .5, 0, 1) * (c.alpha || 1);
     g.fillStyle = b.r > 1.9 ? '#c9b795' : '#a3927a';
     g.fillRect(Math.round(b.x), Math.round(b.y), Math.round(b.r), Math.round(b.r));
     g.globalAlpha = 1;
@@ -554,7 +686,6 @@ function drawBits(g, c) {
 function drawDebris(g) {
   for (const p of debris) {
     if (p.pancake) {
-      // расплющенное тело: тёмная лужа и вмятина от дивана
       g.fillStyle = '#3c0610';
       g.beginPath();
       g.ellipse(p.x, p.y - 2, p.w * .5, 5, 0, 0, Math.PI * 2);
@@ -575,80 +706,205 @@ function drawDebris(g) {
   }
 }
 
-/*  Задний проход: тень, спинка с подушками, куски и наполнитель — всё, что за
- *  телами. Передний проход — только сиденье того дивана, в котором сейчас
- *  сидит враг: так тело оказывается ровно между спинкой и подушкой. Диван без
- *  жертвы внутри рисуется целиком в заднем проходе — тогда бойцы ходят перед
- *  ним. */
+/*  Пар и осколки рисуются в обоих проходах: они мелкие и летают по всему
+ *  кадру, так что их порядок с телами не важен. */
+function drawSteam(g) {
+  for (const s of steam) {
+    const a = clamp(s.life / s.max, 0, 1);
+    g.globalAlpha = a * .5;
+    g.fillStyle = '#dfe7ea';
+    const r = Math.round(s.r * (1.6 - a * .6));
+    g.fillRect(Math.round(s.x - r / 2), Math.round(s.y - r / 2), r, r);
+    g.globalAlpha = 1;
+  }
+}
+
+function drawShards(g) {
+  for (const p of shards) {
+    g.globalAlpha = clamp((p.life / p.max) * 1.5, 0, 1);
+    g.save();
+    g.translate(Math.round(p.x), Math.round(p.y));
+    g.rotate(p.rot);
+    g.fillStyle = p.c;
+    g.fillRect(-Math.round(p.w / 2), -Math.round(p.h / 2), Math.max(1, Math.round(p.w)), Math.max(1, Math.round(p.h)));
+    g.restore();
+    g.globalAlpha = 1;
+  }
+}
+
+/*  Спрайт кружки мелкий (18×13): на экране он иначе теряется в ладонь.
+ *  Рисуем его крупнее, кратно целому пикселю, чтобы не мылить. */
+const MUG_DRAW = 1.5;
+const MUG_DW = Math.round(MUG_W * MUG_DRAW);
+const MUG_DH = Math.round(MUG_H * MUG_DRAW);
+
+function drawMug(g, c) {
+  const p = c.proj;
+  if (!p) return;
+  g.save();
+  g.translate(Math.round(p.x), Math.round(p.y));
+  g.rotate(p.rot);
+  g.imageSmoothingEnabled = false;
+  g.drawImage(mugArt(), -Math.round(MUG_DW / 2), -Math.round(MUG_DH / 2), MUG_DW, MUG_DH);
+  g.restore();
+}
+
+/*  Кружка в руке: пока жест не доигран, она уже вытащена из-за спины и висит
+ *  в кисти — иначе бросок начинается из пустой руки. */
+function drawHeldMug(g, c) {
+  if (c.proj || c.thrown || c.t < M.reach * .55) return;
+  const f = c.caster;
+  const R = f && f.rig;
+  const hand = R && (R.wN || R.hN);
+  if (!hand) return;
+  g.save();
+  g.translate(Math.round(hand.x + c.dir * 2), Math.round(hand.y - 1));
+  g.imageSmoothingEnabled = false;
+  g.drawImage(mugArt(), -Math.round(MUG_DW / 2), -Math.round(MUG_DH / 2), MUG_DW, MUG_DH);
+  g.restore();
+}
+
 export function drawAbilitiesBack(g) {
-  if ((!Game.abilities || !Game.abilities.length) && !debris.length) return;
+  const has = (Game.abilities && Game.abilities.length) || debris.length || shards.length || steam.length;
+  if (!has) return;
   paintLayer(g, q => {
-    // куски летят из-за дивана: пока они не вышли из-за силуэта, их не видно
     drawDebris(q);
     for (const c of Game.abilities || []) {
-      drawShadow(q, c);
+      if (c.id !== 'sofa') continue;
+      // Диван целиком в заднем слое: он никого не накрывает, а лежит на полу
+      // перед телами. Никакого «между слоями» больше нет.
       drawSofa(q, c, false);
-      if (!(c.pinned && !c.released)) drawSofa(q, c, true);
-    }
-    for (const c of Game.abilities || []) drawBits(q, c);
-  });
-}
-
-export function drawAbilitiesFront(g) {
-  if (!Game.abilities || !Game.abilities.length) return;
-  let any = false;
-  for (const c of Game.abilities) if (c.pinned && !c.released) any = true;
-  if (!any) return;
-  paintLayer(g, q => {
-    for (const c of Game.abilities) {
-      if (!c.pinned || c.released) continue;
       drawSofa(q, c, true);
+      drawBits(q, c);
     }
+    drawShards(q);
+    drawSteam(q);
   });
 }
 
-/*  Поза: корпус следует за аттачментом. Руки наверху — боец вытянулся и
- *  откинулся; руки внизу после сброса — сложился вперёд. Никаких ключевых поз:
- *  всё выводится из одного числа, насколько высоко сейчас точка. */
+/*  Передний проход — всё, что должно быть поверх тел: кружка в полёте, пар и
+ *  осколки. Диван сюда не попадает: он всегда лежит под ногами. */
+export function drawAbilitiesFront(g) {
+  const mugs = (Game.abilities || []).filter(c => c.id === 'mug');
+  const flying = mugs.some(c => c.proj);
+  const held = mugs.some(c => !c.proj && !c.thrown);
+  if (!flying && !held && !shards.length && !steam.length) return;
+  paintLayer(g, q => {
+    drawSteam(q);
+    for (const c of mugs) { drawHeldMug(q, c); drawMug(q, c); }
+    drawShards(q);
+  });
+}
+
+/*  ── позы и кисти ──────────────────────────────────────────────────────── */
+
+function swing(t) {
+  if (t < T.rise) {
+    const u = clamp(t / T.rise, 0, 1);
+    return { ang: mix(ARC.from, ARC.peak, easeOut(u)), lift: u };
+  }
+  if (t < T.rise + T.top) return { ang: ARC.peak, lift: 1 };
+  const u = clamp((t - T.rise - T.top) / T.slam, 0, 1);
+  return { ang: mix(ARC.peak, ARC.land, Math.pow(u, .62)), lift: 1 - u };
+}
+
+/*  Фаза кружки: 0 — стоит, 1 — замах, 2 — бросок и проводка. */
+function mugPhase(t) {
+  if (t < M.reach) return { k: t / M.reach, stage: 0 };
+  if (t < M.reach + M.wind) return { k: 1, stage: 1 };
+  return { k: clamp((t - M.reach - M.wind) / M.snap, 0, 1), stage: 2 };
+}
+
 export function abilityPose(f) {
   const c = castOf(f);
-  if (!c || f.hp <= 0 || c.t > GESTURE + .1) return null;
+  if (!c || f.hp <= 0) return null;
   if (!['idle', 'run'].includes(f.state)) return null;
-  const { ang } = swing(c.t);
-  const up = clamp(-Math.sin(ang), 0, 1);
-  const down = clamp(Math.sin(ang), 0, 1);
-  const br = Math.sin(c.t * 6) * .4;
+
+  if (c.id === 'sofa') {
+    if (c.t > GESTURE + .1) return null;
+    const { ang } = swing(c.t);
+    const up = clamp(-Math.sin(ang), 0, 1);
+    const down = clamp(Math.sin(ang), 0, 1);
+    const br = Math.sin(c.t * 6) * .4;
+    return {
+      px: 0,
+      H: 84 + 7.5 * up - 11 * down + br,
+      tl: 9 - 10 * up + 14 * down,
+      hd: 3 - 9 * up + 7 * down,
+      a1: 40, e1: 115, c1: 0,
+      a2: 15, e2: 140, c2: 0,
+      f1x: 24 + 5 * down, f1h: 3.6 * up, fa1: 0,
+      f2x: -24 - 6 * down, f2h: 1.8 * up, fa2: 0,
+      mo: .2 + .14 * down, ey: 0,
+      gx: 55, gy: 16, bt: 162, bg: 1,
+    };
+  }
+
+  // кружка: присел и потянулся назад, потом развернулся корпусом в бросок
+  if (c.t > MUG_GESTURE + .12) return null;
+  const { k, stage } = mugPhase(c.t);
+  const back = stage === 0 ? k : 1;
+  const fwd = stage === 2 ? k : 0;
   return {
     px: 0,
-    H: 84 + 7.5 * up - 11 * down + br,
-    tl: 9 - 10 * up + 14 * down,
-    hd: 3 - 9 * up + 7 * down,
-    a1: 40, e1: 115, c1: 0,
-    a2: 15, e2: 140, c2: 0,
-    // на замахе он приподнимается на переднюю пятку, на сбросе — встает на всю стопу
-    f1x: 24 + 5 * down, f1h: 3.6 * up, fa1: 0,
-    f2x: -24 - 6 * down, f2h: 1.8 * up, fa2: 0,
-    mo: .2 + .14 * down, ey: 0,
-    gx: 55, gy: 16, bt: 162, bg: 1,
+    H: 84 - 4 * back + 2 * fwd,
+    tl: 4 + 7 * back - 3 * fwd,
+    hd: -2 + 6 * back - 8 * fwd,
+    a1: 34 + 12 * back, e1: 120, c1: 0,
+    a2: 20, e2: 132 + 12 * back, c2: 0,
+    f1x: 22 + 4 * back, f1h: 0, fa1: 0,
+    f2x: -22 - 8 * back + 4 * fwd, f2h: 0, fa2: 0,
+    mo: .18 + .1 * back, ey: 0,
+    gx: 52, gy: 18, bt: 158, bg: 1,
   };
 }
 
-/*  Кисти на дуге. Точка-аттачмент одна; кисти берут её чуть с разных сторон,
- *  чтобы в профиль они не сливались в один кулак. */
 export function abilityAim(f, R) {
   const c = castOf(f);
-  if (!c || !R || f.hp <= 0 || c.t > GESTURE) return null;
+  if (!c || !R || f.hp <= 0) return null;
   if (!['idle', 'run'].includes(f.state)) return null;
-  const { ang } = swing(c.t);
   const d = f.dir || 1;
-  const pivot = { x: R.sh.x + d * 13, y: R.sh.y + 8 };
-  const r = ARC.r + Math.sin(c.t * 5) * .8;
-  const px = pivot.x + d * Math.cos(ang) * r;
-  const py = pivot.y + Math.sin(ang) * r;
-  const up = false;               // локоть вниз: так рука читается в профиль
-  const bend = mix(ARC.bendDown, ARC.bendUp, clamp(-Math.sin(ang), 0, 1));
+
+  if (c.id === 'sofa') {
+    if (c.t > GESTURE) return null;
+    const { ang } = swing(c.t);
+    const pivot = { x: R.sh.x + d * 13, y: R.sh.y + 8 };
+    const r = ARC.r + Math.sin(c.t * 5) * .8;
+    const px = pivot.x + d * Math.cos(ang) * r;
+    const py = pivot.y + Math.sin(ang) * r;
+    const bend = mix(ARC.bendDown, ARC.bendUp, clamp(-Math.sin(ang), 0, 1));
+    return {
+      N: { x: px + d * 4, y: py - 3, up: false, bend },
+      F: { x: px - d * 6, y: py + 6, up: false, bend: bend * .88 },
+    };
+  }
+
+  if (c.t > MUG_GESTURE) return null;
+  const { k, stage } = mugPhase(c.t);
+  // где рука: у пояса сзади → у плеча → выброс вперёд
+  const restP = { x: R.sh.x - d * 22, y: R.sh.y + 46 };     // за спиной, у пояса
+  const windP = { x: R.sh.x - d * 30, y: R.sh.y - 6 };      // замах у плеча
+  const shotP = { x: R.sh.x + d * 52, y: R.sh.y - 20 };     // выброс вперёд
+  let p = restP;
+  if (stage === 0) p = { x: mix(R.sh.x + d * 6, restP.x, k), y: mix(R.sh.y + 26, restP.y, k) };
+  else if (stage === 1) p = windP;
+  else p = { x: mix(windP.x, shotP.x, k), y: mix(windP.y, shotP.y, k) };
   return {
-    N: { x: px + d * 4, y: py - 3, up, bend },
-    F: { x: px - d * 6, y: py + 6, up, bend: bend * .88 },
+    N: { x: p.x, y: p.y, up: false, bend: .42 },
+    // дальняя рука держит защиту у груди
+    F: { x: R.sh.x + d * 8, y: R.sh.y + 26, up: true, bend: .9 },
   };
+}
+
+/*  Над этим бойцом сейчас падает диван? Нужно рефлексу в mind.ts. */
+export function sofaOverhead(f) {
+  const list = Game.abilities;
+  if (!list || !list.length || !f) return null;
+  for (let i = 0; i < list.length; i += 1) {
+    const c = list[i];
+    if (c.id !== 'sofa' || c.hit || c.t < GESTURE || c.caster === f || !c.victim) continue;
+    const cx = c.x + SOFA_W / 2;
+    if (Math.abs(f.x - cx) < 170) return { c, cx };
+  }
+  return null;
 }
