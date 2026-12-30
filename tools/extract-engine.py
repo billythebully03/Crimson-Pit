@@ -269,7 +269,7 @@ s.rep("this.attackWait-=dt;this.hopCD-=dt;this.farCD-=dt;this.laserCD-=dt;",
 # ------------------------------------------------------------------ 15. темп боя и класс летунов
 s.rep("""import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';""",
 """import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
-import { postHitTick, dizzyState, dizzyPose, COMBAT_TUNING } from './combat';""")
+import { postHitTick, dizzyState, dizzyPose, flourishPose, COMBAT_TUNING } from './combat';""")
 
 # тик темпа/полёта до машины состояний
 s.rep("""    this.t+=dt;this.st+=dt;const c=this.ctrl;""",
@@ -283,12 +283,35 @@ s.rep("""    switch(this.state){
      case 'dizzy':{dizzyState(this,dt);break;}
      case 'spawn':{""")
 
-# позы: полёт и оглушение важнее обычной позы состояния
+# позы: оглушение и «человеческие» микро-действия важнее обычной позы состояния
 s.rep("""    const s=this.state,t=this.t,isHL=this.skin==='homelander';
     switch(s){""",
 """    const s=this.state,t=this.t,isHL=this.skin==='homelander';
     if(s==='dizzy')return dizzyPose(this);
+    if(this.flourishT>0)return flourishPose(this);
     switch(s){""")
+
+# подсечка: низкая поза, передняя нога идёт по полу, руки в стороны для баланса
+s.rep("const UPR_S={H:90,tl:-8,px:14,a2:135,e2:22,a1:30,e1:130,f1x:30,f2x:-20,f2h:8,fa2:50,hd:-10,mo:.8};",
+      """const UPR_S={H:90,tl:-8,px:14,a2:135,e2:22,a1:30,e1:130,f1x:30,f2x:-20,f2h:8,fa2:50,hd:-10,mo:.8};
+const SWP_A={H:56,tl:-14,px:0,hd:14,a1:6,e1:92,c1:1,a2:50,e2:88,c2:1,f1x:12,f1h:22,fa1:58,f2x:-18,f2h:2,fa2:12,mo:.25};
+const SWP_S={H:40,tl:-20,px:10,hd:12,a1:-34,e1:60,c1:1,a2:40,e2:100,c2:1,f1x:96,f1h:4,fa1:4,f2x:-26,f2h:2,fa2:92,mo:.5};""")
+
+s.rep("""  kf:KF([[0,AIRL],[.08,Object.assign({},AIRL,{tl:12,a1:30,e1:110})],[.13,AIR_S],[.26,AIR_S],[.4,Object.assign({},AIRL,{tl:8})]])}""",
+"""  kf:KF([[0,AIRL],[.08,Object.assign({},AIRL,{tl:12,a1:30,e1:110})],[.13,AIR_S],[.26,AIR_S],[.4,Object.assign({},AIRL,{tl:8})]])},
+// Подсечка: бьёт по ногам и роняет, почти не отбрасывая. Нужна там, где
+// кулаком не достать — по бегущему на тебя или по тому, кто заслонился.
+{n:'sweep',dur:.62,hs:.18,he:.34,cancel:.42,reach:128,dmg:3,zone:'torso',pw:.45,stun:.5,kb:20,
+  launch:true,lvx:95,lvy:190,fist:null,lt:.04,lunge:230,y:[18,92],
+  kf:KF([[0,{}],[.11,SWP_A],[.2,SWP_S],[.34,SWP_S],[.62,{}]])}""")
+
+# ИИ может попросить конкретный приём, а не только «следующий по серии»
+s.rep("""        const next=this.comboT<.6?this.comboStep:0;
+        this.startAttack(next);""",
+"""        const want=c.atk;
+        c.atk=undefined;
+        const next=want!==undefined?want:(this.comboT<.6?this.comboStep:0);
+        this.startAttack(next);""")
 
 # парение в воздухе — как в оригинале
 
@@ -303,6 +326,10 @@ s.rep("""fy:floor+field.range(2,20),floor,venous,
       life:1.2""", """fy:floor-field.range(0,3),floor,venous,
       life:1.2""")
 s.rep("fy:floor+field.range(2,15)", "fy:floor-field.range(1,5)")
+
+# капля приносит на пол свой вектор: пятно вытягивается мазком
+s.rep("  stamp(x,y,r,vx,venous=false,floor=this.floorY){this.bloodField.add(x,y,'hit',r,venous,floor);}",
+      "  stamp(x,y,r,vx,venous=false,floor=this.floorY){this.bloodField.add(x,y,'hit',r,venous,floor,vx);}")
 
 # головы чуть крупнее: портрет читается в профиль
 s.rep("const height = f.skin === 'tubtrooper' ? 49 : 44;",

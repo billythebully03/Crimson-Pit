@@ -82,14 +82,28 @@ export class BloodField {
       if (y !== by) { y += Math.sign(by - y); this.addCell(group, x, y); }
     }
   }
-  add(x, y, kind = 'drip', size = 1, venous = false, floor = this.ground) {
+  add(x, y, kind = 'drip', size = 1, venous = false, floor = this.ground, vx = 0) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     const cx = Math.round(clamp(x, 0, this.width) / Q);
     // Side view: every drop lands on the ground line itself, so the pool is a
     // flat sliver on the floor in profile — not a patch with fake depth.
     const cy = Math.round(clamp(y, floor - 40, floor + 1) / Q);
-    const small = kind === 'drip' || kind === 'splash' ? [[0,0],[1,0]] : [[-1,0],[0,0],[1,0],[0,1]];
-    if (kind === 'hit' && size > 3) small.push([-1,1], [1,1]);
+    // Быстрая капля не оставляет круглую кляксу: она вытягивается мазком
+    // вдоль своего полёта, как будто впитывается в пол на лету.
+    const speed = Math.abs(vx || 0);
+    let small;
+    if (speed > 90 && kind !== 'seep') {
+      const dir = Math.sign(vx) || 1;
+      const len = Math.max(1, Math.min(5, Math.round(speed / 70)));
+      small = [[0, 0]];
+      for (let i = 1; i <= len; i += 1) {
+        small.push([dir * i, 0]);
+        if (i > 1 && i % 2 === 0) small.push([dir * i, i % 4 === 0 ? 1 : -1]);
+      }
+    } else {
+      small = kind === 'drip' || kind === 'splash' ? [[0,0],[1,0]] : [[-1,0],[0,0],[1,0],[0,1]];
+      if (kind === 'hit' && size > 3) small.push([-1,1], [1,1]);
+    }
 
     // Look for near neighbors around the *new* drop, rather than merging all
     // puddles merely because their bounding boxes happen to overlap.
@@ -246,44 +260,46 @@ export class BloodField {
       this.cells.has(key(x, y - 1)) && this.cells.has(key(x, y + 1));
   }
   drawBase(g) {
-    // Каждая лужа — один силуэт в профиль: тёмная кайма по низу, светлая
-    // кромка сверху. Никаких отражений и уходящих в глубину пятен.
+    // Кровь впечатана в плиту: матовые тёмные тона, тёмная кайма по краю,
+    // зерно по сетке и редкие яркие вкрапления свежей крови. Никакого
+    // глянца и мягких переходов — только пиксельные клетки.
     const dark = group => (group.venousMass || 0) > group.mass * .5;
     const has = (group, x, y) => group.cells.has(key(x, y));
+    const hashOf = (x, y) => ((Math.imul(x + 7, 2654435761) ^ Math.imul(y + 3, 40503)) >>> 0);
     for (const venous of [false, true]) {
       const groups = [...this.groups].filter(group => dark(group) === venous);
       if (!groups.length) continue;
-      g.fillStyle = venous ? '#330510' : '#5e0916'; g.beginPath();
+      // тело пятна
+      g.fillStyle = venous ? '#26060c' : '#3f0710'; g.beginPath();
       for (const group of groups) for (const k of group.cells)
         g.rect(column(k) * Q, row(k) * Q, Q, Q);
       g.fill();
-      g.fillStyle = venous ? '#4a0816' : '#790e1b'; g.beginPath();
+      // внутренность на полтона светлее — плоская, без градиента
+      g.fillStyle = venous ? '#310810' : '#4e0913'; g.beginPath();
       for (const group of groups) for (const k of group.cells) if (this.isInterior(k))
         g.rect(column(k) * Q, row(k) * Q, Q, Q);
       g.fill();
-      g.fillStyle = venous ? '#570c1b' : '#83121e'; g.beginPath();
+      // зерно: клетки разной плотности, как впитавшаяся влага
+      g.fillStyle = venous ? '#3a0a12' : '#58101a'; g.beginPath();
       for (const group of groups) for (const k of group.cells) {
         if (!this.isInterior(k)) continue;
         const x = column(k), y = row(k);
-        const hash = (Math.imul(Math.floor(x / 3), 73856093) ^ Math.imul(Math.floor(y / 2), 19349663)) >>> 0;
-        if (hash % 7 < 2) g.rect(x * Q, y * Q, Q, Q);
+        if (hashOf(x, y) % 5 < 2) g.rect(x * Q, y * Q, Q, Q);
       }
       g.fill();
-      // поверхность жидкости: рваная светлая кромка, местами приподнятая
-      g.fillStyle = venous ? '#6d1224' : '#a01c2c'; g.beginPath();
+      // тёмная кайма по верхнему краю: кровь въелась в поверхность
+      g.fillStyle = venous ? '#150208' : '#22040a'; g.beginPath();
       for (const group of groups) for (const k of group.cells) {
         const x = column(k), y = row(k);
-        if (has(group, x, y - 1)) continue;
-        const hash = (Math.imul(x, 2654435761) ^ Math.imul(y, 40503)) >>> 0;
-        const lift = hash % 5 === 0 ? 2 : hash % 3 === 0 ? 1 : 0;
-        g.rect(x * Q, y * Q - lift, Q, 1 + lift);
+        if (!has(group, x, y - 1)) g.rect(x * Q, y * Q, Q, 1);
       }
       g.fill();
-      // тень у самой плиты, чтобы лужа «стояла» на линии пола
-      g.fillStyle = venous ? '#1c0208' : '#33040c'; g.beginPath();
+      // редкие яркие точки: кровь ещё не высохла
+      g.fillStyle = venous ? '#5e1220' : '#7a1220'; g.beginPath();
       for (const group of groups) for (const k of group.cells) {
+        if (!this.isInterior(k)) continue;
         const x = column(k), y = row(k);
-        if (!has(group, x, y + 1)) g.rect(x * Q, y * Q + Q - 1, Q, 1);
+        if (hashOf(x + 3, y - 5) % 23 === 0) g.rect(x * Q, y * Q, Q, 1);
       }
       g.fill();
     }

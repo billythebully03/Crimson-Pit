@@ -21,7 +21,7 @@ import { TIE_N, TIE_SEG, CAPE_N, CAPE_SEG } from './PibsPhy6/ClothPhysic';
 import { RK } from './PibsPhy6/BodyPhysic';
 import { laserCutGeometry, splitArticulated, updateArticulated } from './severed';
 import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
-import { postHitTick, dizzyState, dizzyPose, COMBAT_TUNING } from './combat';
+import { postHitTick, dizzyState, dizzyPose, flourishPose, COMBAT_TUNING } from './combat';
 import { createBrain, roomFor } from './brains';
 import { Game } from './world';
 
@@ -540,6 +540,8 @@ const JAB_S={tl:22,px:9,H:80,a1:88,e1:-4,a2:35,e2:135,f1x:40,hd:12,mo:.4};
 const CRS_S={tl:30,px:17,H:78,a2:92,e2:-6,a1:34,e1:132,f1x:44,f2x:-12,f2h:3,fa2:35,hd:14,mo:.5};
 const KNE_S={tl:26,px:8,hd:20,a1:62,e1:42,c1:0,a2:58,e2:48,c2:0,f1x:34,f1h:48,fa1:55,f2x:-16,mo:.6};
 const UPR_S={H:90,tl:-8,px:14,a2:135,e2:22,a1:30,e1:130,f1x:30,f2x:-20,f2h:8,fa2:50,hd:-10,mo:.8};
+const SWP_A={H:56,tl:-14,px:0,hd:14,a1:6,e1:92,c1:1,a2:50,e2:88,c2:1,f1x:12,f1h:22,fa1:58,f2x:-18,f2h:2,fa2:12,mo:.25};
+const SWP_S={H:40,tl:-20,px:10,hd:12,a1:-34,e1:60,c1:1,a2:40,e2:100,c2:1,f1x:96,f1h:4,fa1:4,f2x:-26,f2h:2,fa2:92,mo:.5};
 const AIR_S=Object.assign({},AIRL,{tl:28,a1:75,e1:-6,a2:20,e2:130,hd:14,mo:.5});
 const ATK=[
 {n:'jab',dur:.38,hs:.11,he:.2,cancel:.22,reach:112,dmg:4,zone:'head',pw:.4,stun:.44,kb:95,fist:'N',lt:.07,lunge:215,y:[94,198],
@@ -551,7 +553,12 @@ const ATK=[
 {n:'upper',dur:.68,hs:.21,he:.32,cancel:9,reach:108,dmg:13,zone:'head',pw:1,launch:true,lvx:285,lvy:700,fist:'F',lt:.1,lunge:210,y:[64,220],
   kf:KF([[0,{}],[.13,{H:58,tl:22,px:-6,a2:-28,e2:30,a1:45,e1:110,f1x:28,f2x:-32,hd:12}],[.25,UPR_S],[.36,UPR_S],[.68,{}]])},
 {n:'air',air:true,dur:.4,hs:.12,he:.26,cancel:9,reach:108,dmg:6,zone:'head',pw:.5,stun:.35,kb:145,fist:'N',lt:.0,lunge:0,y:[20,150],
-  kf:KF([[0,AIRL],[.08,Object.assign({},AIRL,{tl:12,a1:30,e1:110})],[.13,AIR_S],[.26,AIR_S],[.4,Object.assign({},AIRL,{tl:8})]])}
+  kf:KF([[0,AIRL],[.08,Object.assign({},AIRL,{tl:12,a1:30,e1:110})],[.13,AIR_S],[.26,AIR_S],[.4,Object.assign({},AIRL,{tl:8})]])},
+// Подсечка: бьёт по ногам и роняет, почти не отбрасывая. Нужна там, где
+// кулаком не достать — по бегущему на тебя или по тому, кто заслонился.
+{n:'sweep',dur:.62,hs:.18,he:.34,cancel:.42,reach:128,dmg:3,zone:'torso',pw:.45,stun:.5,kb:20,
+  launch:true,lvx:95,lvy:190,fist:null,lt:.04,lunge:230,y:[18,92],
+  kf:KF([[0,{}],[.11,SWP_A],[.2,SWP_S],[.34,SWP_S],[.62,{}]])}
 ];
 // Оружия и способностей нет: у всех персонажей один набор ударов.
 const atkSetFor=()=>ATK;
@@ -1928,7 +1935,7 @@ class FX{
     }
     ctx.globalAlpha=1;
   }
-  stamp(x,y,r,vx,venous=false,floor=this.floorY){this.bloodField.add(x,y,'hit',r,venous,floor);}
+  stamp(x,y,r,vx,venous=false,floor=this.floorY){this.bloodField.add(x,y,'hit',r,venous,floor,vx);}
   pool(x,y,r){this.bloodField.add(x,y,'seep',r);}
   crack(x,y,dir){
     const d=this.decal;if(!d)return;
@@ -3201,7 +3208,9 @@ class Fighter{
       else if(c.jump){ if(mv&&this.dashCD<=0)this.startDash(toward>0?1:-1); else if(!mv)this.startJump(); }
       else if(c.laser&&isHL){this.startAttack(3);}
       else if(c.punch){
-        const next=this.comboT<.6?this.comboStep:0;
+        const want=c.atk;
+        c.atk=undefined;
+        const next=want!==undefined?want:(this.comboT<.6?this.comboStep:0);
         this.startAttack(next);
       }
       break;}
@@ -3699,6 +3708,7 @@ class Fighter{
   targetPose(){
     const s=this.state,t=this.t,isHL=this.skin==='homelander';
     if(s==='dizzy')return dizzyPose(this);
+    if(this.flourishT>0)return flourishPose(this);
     switch(s){
      case 'spawn':{
       if(this.sp<3){const p=Object.assign({},T_POSE);if(this.sp===2){p.H+=Math.sin(this.st*38)*1.2*(this.spT/.55);p.tl+=Math.sin(this.st*30)*2*(this.spT/.55);}p.ey=0;return p;}
