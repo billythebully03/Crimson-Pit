@@ -39,6 +39,9 @@ export const Game = {
   shiftCrouch: false,
   koCount: 0,
   clinch: null,    // двое в захвате: { a, b, t, p, sep, knee, ... } (clinch.ts)
+  abilities: [],   // идущие способности: { def, caster, victim, t, ... } (abilities.ts)
+  abilityLayer: null,   // слой отрисовки способностей (создаётся по требованию)
+  skinSprites: null,    // спрайты скинов из ядра: из них режутся куски тела
 
   // --- слои и фон (создаются в game.ts) ---
   bg: null,

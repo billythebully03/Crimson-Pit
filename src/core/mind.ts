@@ -18,6 +18,7 @@
 import { Game } from './world';
 import { startFlourish } from './combat';
 import { clinchOf, startClinch } from './clinch';
+import { abilityReady, abilityBusy, castAbility } from './abilities';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 const DOWN = ['ragdoll', 'getup', 'spawn'];
@@ -62,6 +63,14 @@ export function updateMind(f, dt, opp, all) {
     return true;
   }
 
+  // ---- 0b. Способность. Пока идёт жест, боец держит невидимую точку и не
+  //         машет руками: управление у abilities.ts, здесь только «не мешать».
+  if (abilityBusy(f)) {
+    c.mx = 0; c.punch = false; c.run = false; c.jump = false;
+    c.hop = false; c.crouch = false; c.atk = undefined;
+    return true;
+  }
+
   const movable = st === 'idle' || st === 'run';
   // Серия продолжается и после удара: пока боец не сбит, план не бросаем.
   if (m.combo && (st === 'ragdoll' || st === 'hit' || st === 'push_stagger' || st === 'stagger_fall')) {
@@ -80,6 +89,18 @@ export function updateMind(f, dt, opp, all) {
   const pile = !!(live && all.some(e => e !== f && e !== opp && e.hp > 0 &&
     Math.abs(e.x - opp.x) < 130 &&
     (e.lastHitTarget === opp || (e.state === 'attack' && Math.abs(e.x - opp.x) < 130))));
+
+  // ---- 0c. Диван. Он бьёт с дистанции, поэтому Джейн ждёт проёма: враг идёт
+  //         на неё или стоит на средней дистанции — значит есть полсекунды на
+  //         замах. Вплотную не зовёт: там жест не успеть.
+  m.abilityThink = (m.abilityThink === undefined ? 0 : m.abilityThink) - dt;
+  // Ближняя дистанция тоже годится: диван падает на врага с любой дистанции,
+  // просто вплотную его жест легко прервать — это честный риск.
+  const canCast = live && dist < 430 && abilityReady(f) && !m.combo;
+  if (m.abilityThink <= 0 && canCast) {
+    m.abilityThink = .55;
+    if (Math.random() < .6 && castAbility(f, opp)) { take(); return true; }
+  }
 
   // ---- 1. Серия. Начатая серия доигрывается до конца: левая-правая-левая.
   if (m.combo) {

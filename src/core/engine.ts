@@ -12,8 +12,9 @@
  *  AUTONOMOUS BRAWL .. боевой ИИ без социального слоя
  *
  *  Чего здесь нет: звука, меню, паузы, выбора карты, предметов и песочницы,
- *  социального ИИ, способностей (лазер, бита, пистолет, утка), моста, фонарей,
- *  камеры. Карта — статичная, в src/core/arena.ts.
+ *  социального ИИ, способностей ядра (лазер, бита, пистолет, утка), моста,
+ *  фонарей, камеры. Карта — статичная, в src/core/arena.ts, способности
+ *  персонажей — в src/core/abilities.ts.
  */
 import { BloodField } from './blood';
 import { CHARACTER_STATS } from './PibsPhy6/WeightPhysic';
@@ -23,6 +24,7 @@ import { laserCutGeometry, splitArticulated, updateArticulated } from './severed
 import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
 import { postHitTick, flourishPose, dragPose, wearPose, legDynamics } from './combat';
 import { clinchPose, clinchAim } from './clinch';
+import { abilityPose, abilityAim } from './abilities';
 import { createBrain, roomFor } from './brains';
 import { Game } from './world';
 
@@ -3731,6 +3733,7 @@ class Fighter{
   targetPose(){
     const s=this.state,t=this.t,isHL=this.skin==='homelander';
     if(Game.clinch){const cp=clinchPose(this);if(cp)return cp;}
+    {const ap=abilityPose(this);if(ap)return ap;}
     if(this.dragBody)return dragPose(this);
     if(this.flourishT>0)return flourishPose(this);
     switch(s){
@@ -3943,6 +3946,14 @@ class Fighter{
     let pose=guarding?guardWobblePose(this.cur,this):this.cur;
     if(this.skin==='hector'&&this.chair?.attached)pose=seatedHectorPose(pose,this);
     let R=computeRig(pose,this.x,this.gy,this.y+(this.hoverY||0),this.dir,false);
+    if(!Game.clinch){
+      const g=abilityAim(this,R);
+      if(g){
+        aimArmWorld(R,'N',g.N.x,g.N.y,g.N.up,g.N.bend);
+        aimArmWorld(R,'F',g.F.x,g.F.y,g.F.up,g.F.bend);
+        R.cN=0;R.cF=0;   // кулаки: жест держит невидимую точку
+      }
+    }
     if(Game.clinch){
       const g=clinchAim(this,R);
       if(g){

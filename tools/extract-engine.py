@@ -24,8 +24,9 @@ header = '''// @ts-nocheck
  *  AUTONOMOUS BRAWL .. боевой ИИ без социального слоя
  *
  *  Чего здесь нет: звука, меню, паузы, выбора карты, предметов и песочницы,
- *  социального ИИ, способностей (лазер, бита, пистолет, утка), моста, фонарей,
- *  камеры. Карта — статичная, в src/core/arena.ts.
+ *  социального ИИ, способностей ядра (лазер, бита, пистолет, утка), моста,
+ *  фонарей, камеры. Карта — статичная, в src/core/arena.ts, способности
+ *  персонажей — в src/core/abilities.ts.
  */
 import { BloodField } from './blood';
 import { CHARACTER_STATS } from './PibsPhy6/WeightPhysic';
@@ -475,6 +476,30 @@ s.rep("""    if(this.tossGrip>0&&this.tossTarget&&this.tossTarget.rig){""",
       }
     }
     if(this.tossGrip>0&&this.tossTarget&&this.tossTarget.rig){""")
+
+# ------------------------------------------------------------------ 20. способности
+# Жест и кисти способности живут в src/core/abilities.ts: ядро спрашивает позу
+# и точку-аттачмент, IK тянет кисти к ней. Пока идёт замах, клинч не срабатывает.
+s.rep("""import { clinchPose, clinchAim } from './clinch';""",
+      """import { clinchPose, clinchAim } from './clinch';
+import { abilityPose, abilityAim } from './abilities';""")
+
+s.rep("""    if(Game.clinch){const cp=clinchPose(this);if(cp)return cp;}""",
+      """    if(Game.clinch){const cp=clinchPose(this);if(cp)return cp;}
+    {const ap=abilityPose(this);if(ap)return ap;}""")
+
+s.rep("""    if(Game.clinch){
+      const g=clinchAim(this,R);""",
+      """    if(!Game.clinch){
+      const g=abilityAim(this,R);
+      if(g){
+        aimArmWorld(R,'N',g.N.x,g.N.y,g.N.up,g.N.bend);
+        aimArmWorld(R,'F',g.F.x,g.F.y,g.F.up,g.F.bend);
+        R.cN=0;R.cF=0;   // кулаки: жест держит невидимую точку
+      }
+    }
+    if(Game.clinch){
+      const g=clinchAim(this,R);""")
 
 s.L += ['', '/* ============================ EXPORTS ДЛЯ ИГРОВОГО СЛОЯ ============================ */',
         'export { Fighter, FX, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,',

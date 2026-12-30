@@ -8,13 +8,14 @@
 import {
   Fighter, areAllies, canSeeFighter, clearPixelLayer,
   drawFighterBody, drawFighterFrontArm, drawFighterHead, drawFighterShadow,
-  fighterStillFalling, FX, newWounds, bodyHit, injure,
+  fighterStillFalling, FX, newWounds, bodyHit, injure, MENU_SKIN_SPRITES,
 } from './engine';
 import { Game } from './world';
 import { drawArena, drawFloorBase, drawFloorTexture, ARENA_EDGE, ARENA_GROUND } from './arena';
 import { SKIN_META, SKINS } from './characters';
 import { updateMind } from './mind';
 import { clinchTick } from './clinch';
+import { abilityTick, drawAbilitiesBack, drawAbilitiesFront, resetAbilities } from './abilities';
 import { CHARACTER_STATS } from './PibsPhy6/WeightPhysic';
 import { drawWheelchairBack, drawWheelchairFront } from './wheelchair';
 
@@ -50,6 +51,8 @@ Object.assign(Game, {
     this.H = 540;
     this.fighters = [];
     this.props = []; this.propDebris = []; this.lamps = []; this.ducks = [];
+    resetAbilities();
+    this.skinSprites = MENU_SKIN_SPRITES;   // куски тела режутся из этих спрайтов
     this.droppedBats = []; this.cars = []; this.pendingCalls = []; this.special = null;
     this.time = 0; this.paused = false; this.koCount = 0;
     this.shake = 0; this.shakeSources = []; this.hs = 0; this.ts = 1; this.tsT = 0;
@@ -434,6 +437,8 @@ Object.assign(Game, {
       }
       f.update(dt, opp, this.fighters);
     }
+    // способности: замах, падение дивана, удар — и захват тел внутри него
+    abilityTick(dt);
     // сцепленные бойцы: расстояние, перевес, колени — всё в clinch.ts
     clinchTick(dt);
     for (const f of this.fighters) {
@@ -515,8 +520,13 @@ Object.assign(Game, {
     const fallingOrder = [...baseOrder.filter(f => !fighterStillFalling(f)),
       ...baseOrder.filter(f => fighterStillFalling(f))];
 
+    // диван ложится под телами: спинка и сиденье идут двумя проходами,
+    // чтобы накрытый боец оказался ровно между ними
+    drawAbilitiesBack(ctx);
+
     for (const f of fallingOrder) {
       if (!f.rig || (f.state === 'spawn' && f.sp === 0)) continue;
+      if (f.hideBody) continue;      // расплющен диваном: тело рисуется кусками
       f.visible = true;
       const paintLayer = (layer, paint, doTint = true) => {
         clearPixelLayer(layer);
@@ -560,6 +570,8 @@ Object.assign(Game, {
         paintLayer(this.frontLayer, q => drawFighterFrontArm(q, f.chokeTarget), false);
       }
     }
+
+    drawAbilitiesFront(ctx);
 
     // пыль от толчков, слэмов и падений
     this.drawDust(ctx);
