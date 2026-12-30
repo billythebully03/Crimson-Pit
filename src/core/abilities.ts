@@ -106,6 +106,8 @@ export function castAbility(f, v) {
   const def = abilitiesOf(f.skin)[0];
   if (!def) return false;
   f.abilityCD = def.cooldown;
+  // из блока боец выходит сам: жест не совместить с закрытой стойкой
+  if (f.state === 'guard' || f.state === 'guard_recoil') { f.state = 'idle'; f.st = 0; }
   const dir = v.x >= f.x ? 1 : -1;
   f.dir = dir;
   const c = {

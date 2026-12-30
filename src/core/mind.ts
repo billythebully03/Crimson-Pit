@@ -71,6 +71,21 @@ export function updateMind(f, dt, opp, all) {
     return true;
   }
 
+  // ---- 0c. Способность. Джейн роняет диван с любой дистанции, но не посреди
+  //         своей серии: она ждёт своей стойки — идёт, стоит или держит блок.
+  //         Из блока она его и бросает, выходя из защиты: полсекунды на замах.
+  if (abilityReady(f) && (st === 'idle' || st === 'run' || st === 'guard') && !clinchOf(f)) {
+    m.abilityThink = (m.abilityThink === undefined ? 0 : m.abilityThink) - dt;
+    if (m.abilityThink <= 0 && opp && opp.hp > 0 && !DOWN.includes(opp.state) && Math.abs(opp.x - f.x) < 430) {
+      m.abilityThink = .45;
+      if (castAbility(f, opp)) {
+        c.mx = 0; c.punch = false; c.run = false; c.jump = false;
+        c.hop = false; c.crouch = false; c.atk = undefined;
+        return true;
+      }
+    }
+  }
+
   const movable = st === 'idle' || st === 'run';
   // Серия продолжается и после удара: пока боец не сбит, план не бросаем.
   if (m.combo && (st === 'ragdoll' || st === 'hit' || st === 'push_stagger' || st === 'stagger_fall')) {
@@ -89,18 +104,6 @@ export function updateMind(f, dt, opp, all) {
   const pile = !!(live && all.some(e => e !== f && e !== opp && e.hp > 0 &&
     Math.abs(e.x - opp.x) < 130 &&
     (e.lastHitTarget === opp || (e.state === 'attack' && Math.abs(e.x - opp.x) < 130))));
-
-  // ---- 0c. Диван. Он бьёт с дистанции, поэтому Джейн ждёт проёма: враг идёт
-  //         на неё или стоит на средней дистанции — значит есть полсекунды на
-  //         замах. Вплотную не зовёт: там жест не успеть.
-  m.abilityThink = (m.abilityThink === undefined ? 0 : m.abilityThink) - dt;
-  // Ближняя дистанция тоже годится: диван падает на врага с любой дистанции,
-  // просто вплотную его жест легко прервать — это честный риск.
-  const canCast = live && dist < 430 && abilityReady(f) && !m.combo;
-  if (m.abilityThink <= 0 && canCast) {
-    m.abilityThink = .55;
-    if (Math.random() < .6 && castAbility(f, opp)) { take(); return true; }
-  }
 
   // ---- 1. Серия. Начатая серия доигрывается до конца: левая-правая-левая.
   if (m.combo) {
