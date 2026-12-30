@@ -6,10 +6,23 @@
  *  одной строкой в начале Fighter.update и одним case в машине состояний,
  *  поэтому остальной боевой код остался нетронутым.
  */
-import { COMBAT_TUNING } from './classes';
 import { Game } from './world';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
+
+/*  Общие настройки темпа боя: пауза между ударами, окно оглушения и то,
+ *  сколько тяжёлых попаданий подряд отправляют в состояние «плывёт».
+ *  Числа подобраны так, чтобы обмен ударами читался: успеваешь увидеть
+ *  замах, попадание и реакцию, а не свалку из одновременных ударов. */
+export const COMBAT_TUNING = {
+  dazeHits: 3,          // столько попаданий подряд
+  dazeWindow: 2.6,      // за такое окно (с)
+  dazeMin: 1.05,        // минимальное оглушение (с)
+  dazeMax: 1.85,
+  dazeDamageMul: 1.25,  // по оглушённому бьют больнее
+  heavyHeadDaze: .72,   // шанс оглушения от тяжёлого удара в голову
+  coalesce: .35,        // насколько гасится скорость при оглушении
+};
 
 /* Позы «плывёт»: корпус качается, руки вялые, колени подгибаются. */
 const D = { px: 0, H: 84, tl: 9, hd: 3, a1: 40, e1: 115, c1: 1, a2: 15, e2: 140, c2: 1, f1x: 24, f1h: 0, fa1: 0, f2x: -22, f2h: 0, fa2: 0, mo: 0, ey: 0, gx: 55, gy: 16, bt: 162, bg: 1 };
@@ -56,7 +69,6 @@ export function postHitTick(f, dt) {
     if (f.hitStreakT <= 0) { f.hitStreak = 0; f.hitStreakT = 0; }
   }
   if (f.state === 'dizzy') return;
-  if (f.state && f.state.startsWith('fly_')) return;
   if (f.hp <= 0) return;
   if (f.state !== 'hit') return;
   const queued = f.dazeQueued > 0;

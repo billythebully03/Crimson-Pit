@@ -85,15 +85,16 @@ export class BloodField {
   add(x, y, kind = 'drip', size = 1, venous = false, floor = this.ground) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
     const cx = Math.round(clamp(x, 0, this.width) / Q);
-    // Most blood reaches the foreground of the floor, not the back wall.
-    const cy = Math.round(clamp(y, floor - 3, floor + 33) / Q);
+    // Side view: every drop lands on the ground line itself, so the pool is a
+    // flat sliver on the floor in profile — not a patch with fake depth.
+    const cy = Math.round(clamp(y, floor - 40, floor + 1) / Q);
     const small = kind === 'drip' || kind === 'splash' ? [[0,0],[1,0]] : [[-1,0],[0,0],[1,0],[0,1]];
     if (kind === 'hit' && size > 3) small.push([-1,1], [1,1]);
 
     // Look for near neighbors around the *new* drop, rather than merging all
     // puddles merely because their bounding boxes happen to overlap.
     const nearby = new Map();
-    for (const [sx, sy] of small) for (let dx = -2; dx <= 2; dx++) for (let dy = -1; dy <= 1; dy++) {
+    for (const [sx, sy] of small) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
       const owner = this.cells.get(key(cx + sx + dx, cy + sy + dy));
       if (!owner) continue;
       const d = Math.abs(dx) + Math.abs(dy);
@@ -128,18 +129,18 @@ export class BloodField {
     if (amount) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++)
       localMass += (this.sources.get(key(bx + dx, by + dy)) || 0) * (dx ? .5 : 1) * (dy ? .6 : 1);
     if (amount && group.drops >= 2 && localMass >= 1.5) {
-      // Repeated local deposits spread liquid rather than stacking dark stamps.
-      // The taper leaves an irregular, contiguous edge and a solid interior.
+      // Liquid spreads sideways and piles up *upwards* from the floor line:
+      // in profile a pool is a mound on the ground, never a patch with depth.
       const root = Math.sqrt(localMass);
-      const rx = Math.min(12, Math.max(2, Math.round(1 + root * 1.05)));
-      const ry = Math.min(4, Math.max(1, Math.floor(.65 + root * .42)));
+      const rx = Math.min(11, Math.max(2, Math.round(1 + root * 1.05)));
+      const ry = Math.min(5, Math.max(1, Math.floor(.45 + root * .6)));
       const phase = Math.floor(this.random() * 10000);
-      for (let dy = -ry; dy <= ry; dy++) {
+      for (let dy = -ry; dy <= 0; dy += 1) {
         const taper = Math.sqrt(Math.max(0, 1 - (dy / (ry + .65)) ** 2));
         const wiggle = (((Math.imul(dy + 19, 1103515245) + phase) >>> 8) % 3) - 1;
         const extent = Math.max(1, Math.round(rx * taper) + wiggle);
         const offset = dy === 0 ? 0 : (((phase + dy * 17) % 3 + 3) % 3) - 1;
-        for (let dx = -extent + offset; dx <= extent + offset; dx++) this.addCell(group, cx + dx, cy + dy);
+        for (let dx = -extent + offset; dx <= extent + offset; dx += 1) this.addCell(group, cx + dx, cy + dy);
       }
     }
     this.trim();
@@ -213,7 +214,7 @@ export class BloodField {
     // Floor depth is flattened in this side view: a foot at ground level can
     // contact the nearby visible portion of a puddle a little farther forward.
     const cx = Math.round(x / Q);
-    const top = Math.floor((ground - 3) / Q), bottom = Math.ceil((ground + 24) / Q);
+    const top = Math.floor((ground - 18) / Q), bottom = Math.ceil((ground + 1) / Q);
     for (let dx = -2; dx <= 2; dx++) for (let y = top; y <= bottom; y++) {
       const group = this.cells.get(key(cx + dx, y));
       if (this.isPuddle(group)) return group;
@@ -225,7 +226,7 @@ export class BloodField {
     // splash. Measure deposits around the contact, not the total mass of a
     // giant connected pool: its distant edge can still be quite dry.
     const cx = Math.round(x / Q);
-    const top = Math.floor((ground - 3) / Q), bottom = Math.ceil((ground + 24) / Q);
+    const top = Math.floor((ground - 18) / Q), bottom = Math.ceil((ground + 1) / Q);
     let group = null;
     for (let dx = -2; dx <= 2; dx++) for (let y = top; y <= bottom; y++) {
       const candidate = this.cells.get(key(cx + dx, y));
@@ -245,13 +246,14 @@ export class BloodField {
       this.cells.has(key(x, y - 1)) && this.cells.has(key(x, y + 1));
   }
   drawBase(g) {
-    // Batch by liquid type, preserving one seamless boundary for each joined
-    // pool. Mixed deposits blend by volume instead of acquiring stamp edges.
+    // Каждая лужа — один силуэт в профиль: тёмная кайма по низу, светлая
+    // кромка сверху. Никаких отражений и уходящих в глубину пятен.
     const dark = group => (group.venousMass || 0) > group.mass * .5;
+    const has = (group, x, y) => group.cells.has(key(x, y));
     for (const venous of [false, true]) {
-      const groups=[...this.groups].filter(group=>dark(group)===venous);
+      const groups = [...this.groups].filter(group => dark(group) === venous);
       if (!groups.length) continue;
-      g.fillStyle = venous ? '#350510' : '#5e0916'; g.beginPath();
+      g.fillStyle = venous ? '#330510' : '#5e0916'; g.beginPath();
       for (const group of groups) for (const k of group.cells)
         g.rect(column(k) * Q, row(k) * Q, Q, Q);
       g.fill();
@@ -267,43 +269,23 @@ export class BloodField {
         if (hash % 7 < 2) g.rect(x * Q, y * Q, Q, Q);
       }
       g.fill();
+      // поверхность жидкости: рваная светлая кромка, местами приподнятая
+      g.fillStyle = venous ? '#6d1224' : '#a01c2c'; g.beginPath();
+      for (const group of groups) for (const k of group.cells) {
+        const x = column(k), y = row(k);
+        if (has(group, x, y - 1)) continue;
+        const hash = (Math.imul(x, 2654435761) ^ Math.imul(y, 40503)) >>> 0;
+        const lift = hash % 5 === 0 ? 2 : hash % 3 === 0 ? 1 : 0;
+        g.rect(x * Q, y * Q - lift, Q, 1 + lift);
+      }
+      g.fill();
+      // тень у самой плиты, чтобы лужа «стояла» на линии пола
+      g.fillStyle = venous ? '#1c0208' : '#33040c'; g.beginPath();
+      for (const group of groups) for (const k of group.cells) {
+        const x = column(k), y = row(k);
+        if (!has(group, x, y + 1)) g.rect(x * Q, y * Q + Q - 1, Q, 1);
+      }
+      g.fill();
     }
-  }
-  drawReflectionMask(g, scale, offsetY = 0) {
-    // Only actual puddle interiors reflect. Align each cell to whole layer
-    // pixels so the cached mask cannot introduce translucent colour bands.
-    g.save(); g.setTransform(1, 0, 0, 1, 0, 0);
-    g.fillStyle = '#fff'; g.beginPath();
-    for (const group of this.groups) if (this.isPuddle(group)) for (const k of group.cells) {
-      if (!this.isInterior(k)) continue;
-      const x = column(k) * Q, y = row(k) * Q - offsetY;
-      const left = Math.round(x * scale), top = Math.round(y * scale);
-      g.rect(left, top, Math.round((x + Q) * scale) - left, Math.round((y + Q) * scale) - top);
-    }
-    g.fill(); g.restore();
-  }
-  drawReflections(g, fighters, time, mask, paintFighter, floor = this.ground) {
-    if (!mask || !this.hasPuddles(floor)) return;
-    g.save();
-    // Mirror the real animated artwork on the fighter's own floor.
-    for (const f of fighters) {
-      if (!f.rig || !f.visible || Math.abs((f.gy ?? floor) - floor) >= 30 || (f.state === 'spawn' && f.sp === 0)) continue;
-      const ripple = Math.sin(time * 2.1 + f.x * .025) * 1.1;
-      const depth = .11 + Math.sin(time * 1.7 + f.x * .018) * .004;
-      g.save();
-      g.translate(ripple, floor + 2 + floor * depth);
-      g.scale(1, -depth);
-      paintFighter(g, f);
-      g.restore();
-    }
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.globalAlpha = 1; g.globalCompositeOperation = 'lighter';
-    // Doubling the alpha eight times saturates even faint art pixels to an
-    // opaque silhouette, without a costly synchronous canvas readback.
-    for (let i = 0; i < 8; i++) g.drawImage(g.canvas, 0, 0);
-    g.globalCompositeOperation = 'source-in'; g.fillStyle = '#f1b7a0';
-    g.fillRect(0, 0, g.canvas.width, g.canvas.height);
-    g.globalCompositeOperation = 'destination-in'; g.drawImage(mask, 0, 0);
-    g.restore();
   }
 }

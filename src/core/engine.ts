@@ -21,9 +21,7 @@ import { TIE_N, TIE_SEG, CAPE_N, CAPE_SEG } from './PibsPhy6/ClothPhysic';
 import { RK } from './PibsPhy6/BodyPhysic';
 import { laserCutGeometry, splitArticulated, updateArticulated } from './severed';
 import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
-import { COMBAT_TUNING } from './classes';
-import { postHitTick, dizzyState, dizzyPose } from './combat';
-import { flightTick, flightState, flightPose, carriedState, isFlying } from './flyer';
+import { postHitTick, dizzyState, dizzyPose, COMBAT_TUNING } from './combat';
 import { createBrain, roomFor } from './brains';
 import { Game } from './world';
 
@@ -1211,7 +1209,7 @@ function drawSkinHead(g, R, f) {
   }
   const angle = Math.atan2(head.y - neck.y, head.x - neck.x) + Math.PI / 2;
   // The helmet sits over a head rather than having the same silhouette as one.
-  const height = f.skin === 'tubtrooper' ? 49 : 44;
+  const height = f.skin === 'tubtrooper' ? 54 : 48;
   const aspect = clamp(data.aspect || .8, .55, 1.35);
   const width = height * aspect;
   g.save();
@@ -1864,7 +1862,7 @@ class FX{
       this.bl.push({
         x,y,vx:side*field.range(65,255),vy:field.range(-205,85),
         r:mist||fleck?2:field.range(2,4),tail:field.range(6,18),
-        fy:floor+field.range(2,20),floor,venous,life:2.5,fleck,shape
+        fy:floor-field.range(0,3),floor,venous,life:2.5,fleck,shape
       });
     }
     if(this.bl.length>400)this.bl.splice(0,this.bl.length-400);
@@ -1880,7 +1878,7 @@ class FX{
     const field=this.bloodField;
     if(this.bl.length>=400)this.bl.shift();
     this.bl.push({x,y,vx:clamp(drift*.18,-35,35)+field.range(-9,9),vy:field.range(12,42),
-      r:2.2,fy:floor+field.range(2,15),floor,venous,life:2.5,shape:'drop',fleck:false,drip:true});
+      r:2.2,fy:floor-field.range(1,5),floor,venous,life:2.5,shape:'drop',fleck:false,drip:true});
   }
   stampDrip(x,y,venous=false,floor=this.floorY){this.bloodField.add(x,y,'drip',1,venous,floor);}
   splash(x,y,dir,power,floor=this.floorY,venous=false){
@@ -1890,7 +1888,7 @@ class FX{
     for(let i=0;i<n;i++)this.bl.push({
       x:x+field.range(-4,4),y:y-2,
       vx:(i%2?1:-1)*field.range(25,75)+dir*field.range(0,18),
-      vy:-field.range(55,150),r:1.5,fy:floor+field.range(2,20),floor,venous,
+      vy:-field.range(55,150),r:1.5,fy:floor-field.range(0,3),floor,venous,
       life:1.2,shape:'drop',fleck:false,drip:true,splash:true
     });
   }
@@ -2907,7 +2905,6 @@ class Fighter{
   }
   takeHit(att,a,point){
     if(areAllies(this,att))return;
-    if(a.laser!==true&&this.y-(att.y||0)>96)return;
     // A guarded ordinary punch is absorbed in place. A blow that would launch
     // or knock out the defender breaks the guard and forces a short back-hop,
     // but cannot itself put the defender into a ragdoll or below one HP.
@@ -3128,7 +3125,7 @@ class Fighter{
   }
   update(dt,targetOpp,allFighters){
     this.t+=dt;this.st+=dt;const c=this.ctrl;
-    postHitTick(this,dt);flightTick(this,dt,targetOpp,allFighters);
+    postHitTick(this,dt);
     if(this.skin==='hector'&&targetOpp&&targetOpp.hp>0)this.specialCombatT+=dt;
     const isHL=this.skin==='homelander';
     this.peaceful=this.hp>0&&!targetOpp;
@@ -3147,7 +3144,7 @@ class Fighter{
     if(this.state!=='attack')this.comboT+=dt;
     if(this.burns.length){for(const b of this.burns)b.life-=dt;this.burns=this.burns.filter(b=>b.life>0);}
     for(const b of this.bloodStains)b.age+=dt;
-    if(!['ragdoll','spawn','lamp_hang'].includes(this.state)&&!this.state.startsWith('fly_')&&(this.y>0||this.vy>0)){
+    if(!['ragdoll','spawn','lamp_hang'].includes(this.state)&&(this.y>0||this.vy>0)){
       if(this.gy===Game.gy)this.fallPeak=Math.max(this.fallPeak,this.y);
       this.vy-=2200*dt;this.y+=this.vy*dt;
       if(this.y<=0){const im=-this.vy;this.y=0;this.vy=0;this.onLand(im);}
@@ -3164,11 +3161,6 @@ class Fighter{
     }
     switch(this.state){
      case 'dizzy':{dizzyState(this,dt);break;}
-     case 'fly_start':case 'fly_climb':case 'fly_cruise':case 'fly_hover':case 'fly_laser':
-     case 'fly_dive':case 'fly_slam':case 'fly_grab':case 'fly_carry':case 'fly_hit':
-     case 'fly_land':case 'fly_rise':case 'fly_stoop':case 'fly_ram':case 'fly_brake':{
-       flightState(this,dt,targetOpp,allFighters);break;}
-     case 'fly_carried':{carriedState(this,dt);break;}
      case 'spawn':{
       this.spT-=dt;
       if(this.sp===0){if(this.spT<=0){this.sp=1;this.visible=true;this.y=this.spawnY;this.vy=0;Snd.spawn();}}
@@ -3604,7 +3596,7 @@ class Fighter{
       this.hoverY=0;
     }else if(this.state==='spawn'){
       this.hoverY=this.sp<3?0:HL_HOVER*ease(clamp(1-this.spT/.45,0,1));
-    }else if(!/^fly_/.test(this.state)&&['fly_carried','stagger_fall','push_stagger','shove','lamp_jump','lamp_hang','lamp_pull','tactical_roll','standing_dropkick','sit_enter','social_sit','sit_exit','bath_enter','social_bath','bath_exit','prop_pickup','radio_use','social_broadcast','social_listen','social_dance','social_chat'].includes(this.state)){
+    }else if(['stagger_fall','push_stagger','shove','lamp_jump','lamp_hang','lamp_pull','tactical_roll','standing_dropkick','sit_enter','social_sit','sit_exit','bath_enter','social_bath','bath_exit','prop_pickup','radio_use','social_broadcast','social_listen','social_dance','social_chat'].includes(this.state)){
       this.hoverY=0;
     }else if(this.state==='getup'){
       const poseTime=this.st*GETUP_DUR/(this.fastGetup?FAST_GETUP_RECOVERY:GETUP_RECOVERY);
@@ -3706,7 +3698,6 @@ class Fighter{
   }
   targetPose(){
     const s=this.state,t=this.t,isHL=this.skin==='homelander';
-    if(this.flyPoseNow)return this.flyPoseNow();
     if(s==='dizzy')return dizzyPose(this);
     switch(s){
      case 'spawn':{

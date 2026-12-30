@@ -8,26 +8,26 @@
 import {
   Fighter, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,
   drawFighterBody, drawFighterFrontArm, drawFighterHead, drawFighterShadow,
-  drawReflectedFighter, fighterStillFalling, FX, newWounds, bodyHit, injure,
+  fighterStillFalling, FX, newWounds, bodyHit, injure,
 } from './engine';
 import { Game } from './world';
 import { drawArena, ARENA_EDGE, ARENA_GROUND } from './arena';
 import { SKIN_META, SKINS } from './characters';
-import { drawFlightFX, resetFlight, updateFlyerAI, isFlying } from './flyer';
-import { classOf } from './classes';
 import { CHARACTER_STATS } from './PibsPhy6/WeightPhysic';
 import { drawWheelchairBack, drawWheelchairFront } from './wheelchair';
 
 const BODY_PIXEL = 3, HEAD_PIXEL = 1.5, WORLD_RENDER_SCALE = 1.5;
+// Доля кадра под чёрную плиту пола: пол всегда доходит до низа экрана.
+const FLOOR_SHARE = .135;
 const STAGGER_KO_CHANCE = .4;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const rnd = (a, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
 const ease = t => t * t * (3 - 2 * t);
 
-function makeLayer(W, scale) {
+function makeLayer(W, H, scale) {
   const canvas = document.createElement('canvas');
   canvas.width = Math.ceil(W * scale);
-  canvas.height = Math.ceil(540 * scale);
+  canvas.height = Math.ceil(H * scale);
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = false;
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
@@ -45,6 +45,7 @@ Object.assign(Game, {
     this.ctx = this.cv.getContext('2d');
     this.ctx.imageSmoothingEnabled = false;
     this.gy = ARENA_GROUND;
+    this.H = 540;
     this.fighters = [];
     this.props = []; this.propDebris = []; this.lamps = []; this.ducks = [];
     this.droppedBats = []; this.cars = []; this.pendingCalls = []; this.special = null;
@@ -64,24 +65,31 @@ Object.assign(Game, {
     this.fx.bloodField.resize(this.W, this.gy);
   },
 
+  /* Кадр всегда занимает окно целиком: ширина мира выбирается по пропорциям
+     экрана, высота из них же выводится, а пол прижат к низу. Поэтому нет
+     ни полос по краям, ни обрезки верхней части плейграунда на любом
+     экране — от телефона в вертикали до ультраширокого монитора. */
   resize() {
     const iw = innerWidth, ih = innerHeight;
     if (!iw || !ih) return;
     const aspect = iw / ih;
-    this.W = clamp(aspect * 540, 800, 1300);
-    const displayH = Math.min(ih, (iw * 540) / this.W);
-    const displayScale = displayH / 540;
-    this.S = Math.min(WORLD_RENDER_SCALE, displayScale * clamp(devicePixelRatio || 1, 1, 2));
+    this.W = clamp(Math.round(aspect * 540), 460, 1500);
+    this.H = Math.round(this.W / aspect);
+    this.gy = Math.round(this.H * (1 - FLOOR_SHARE));
+    // Буфер отрисовки повторяет пропорции кадра один в один.
+    this.S = clamp(iw / this.W, .5, 2);
     this.cv.width = Math.round(this.W * this.S);
-    this.cv.height = Math.round(540 * this.S);
-    this.cv.style.height = displayH + 'px';
-    this.cv.style.width = (this.W * displayH) / 540 + 'px';
-    this.cv.style.top = (ih - displayH) / 2 + 'px';
+    this.cv.height = Math.round(this.H * this.S);
+    this.cv.style.width = '100%';
+    this.cv.style.height = '100%';
+    this.cv.style.left = '0';
+    this.cv.style.top = '0';
     this.minX = ARENA_EDGE;
     this.maxX = this.W - ARENA_EDGE;
     for (const f of this.fighters) {
       f.minX = this.minX; f.maxX = this.maxX;
       f.x = clamp(f.x, this.minX, this.maxX);
+      f.gy = this.gy;
     }
     if (this.fx) { this.fx.floorY = this.gy; this.fx.bloodField.resize(this.W, this.gy); }
     this.buildLayers();
@@ -93,10 +101,10 @@ Object.assign(Game, {
     // карта рисуется один раз: дальше это просто картинка
     this.bg = document.createElement('canvas');
     this.bg.width = Math.ceil(this.W * bodyScale);
-    this.bg.height = Math.ceil(540 * bodyScale);
+    this.bg.height = Math.ceil(this.H * bodyScale);
     const bg = this.bg.getContext('2d');
     bg.setTransform(bodyScale, 0, 0, bodyScale, 0, 0);
-    drawArena(bg, this.W, 540, this.gy);
+    drawArena(bg, this.W, this.H, this.gy);
 
     const keep = this.dc && this.dc.width > 0 ? this.dc : null;
     const old = document.createElement('canvas');
@@ -104,19 +112,17 @@ Object.assign(Game, {
       old.width = keep.width; old.height = keep.height;
       old.getContext('2d').drawImage(keep, 0, 0);
     }
-    this.bodyLayer = makeLayer(this.W, bodyScale);
-    this.headLayer = makeLayer(this.W, headScale);
-    this.batLayer = makeLayer(this.W, bodyScale);
-    this.frontLayer = makeLayer(this.W, bodyScale);
-    this.fxLayer = makeLayer(this.W, bodyScale);
-    this.markLayer = makeLayer(this.W, bodyScale);
-    this.bloodLayer = makeLayer(this.W, bodyScale);
-    this.puddleMaskLayer = makeLayer(this.W, bodyScale);
-    this.reflectionLayer = makeLayer(this.W, bodyScale);
-    this.goreLayer = makeLayer(this.W, bodyScale);
+    this.bodyLayer = makeLayer(this.W, this.H, bodyScale);
+    this.headLayer = makeLayer(this.W, this.H, headScale);
+    this.batLayer = makeLayer(this.W, this.H, bodyScale);
+    this.frontLayer = makeLayer(this.W, this.H, bodyScale);
+    this.fxLayer = makeLayer(this.W, this.H, bodyScale);
+    this.markLayer = makeLayer(this.W, this.H, bodyScale);
+    this.bloodLayer = makeLayer(this.W, this.H, bodyScale);
+    this.goreLayer = makeLayer(this.W, this.H, bodyScale);
     this.bloodVersion = -1;
     this.dc.width = Math.ceil(this.W * bodyScale);
-    this.dc.height = Math.ceil(540 * bodyScale);
+    this.dc.height = Math.ceil(this.H * bodyScale);
     this.dctx = this.dc.getContext('2d');
     this.dctx.imageSmoothingEnabled = false;
     if (keep) { this.dctx.drawImage(old, 0, 0, this.dc.width, this.dc.height); }
@@ -145,16 +151,16 @@ Object.assign(Game, {
   spawnFighter(x, dir, skin) {
     const meta = SKIN_META[skin] || SKIN_META[SKINS[0]];
     const f = new Fighter({
-      fx: this.fx, gy: this.gy, minX: this.minX, maxX: this.maxX, spawnY: 620,
+      fx: this.fx, gy: this.gy, minX: this.minX, maxX: this.maxX,
+      // всегда падает сверху кадра, как бы высоко ни был мир
+      spawnY: Math.max(620, Math.round(this.H) + 60),
       skin, col: { hex: meta.color }, x: clamp(x, this.minX, this.maxX), dir,
       name: meta.label,
     });
     // Боевого союза вне семьи нет: друзья пустые, врагами считаются все.
     f.friends = new Set();
-    f.fighterClass = classOf(skin);
     f.maxHp = CHARACTER_STATS[skin]?.hp ?? 100;
     f.hitStreak = 0; f.hitStreakT = 0; f.dazeQueued = 0; f.dazeDur = 0;
-    resetFlight(f);
     f.spawn(.05);
     this.fighters.push(f);
     const dead = this.fighters.filter(g => g.hp <= 0);
@@ -324,13 +330,10 @@ Object.assign(Game, {
         opp = this.findBestOpponent(f);
         const visible = this.fighters.filter(o => o === f ||
           (!areAllies(f, o) && (!f.onBridge || canSeeFighter(f, o))));
-        const airborne = isFlying(f);
         if (f.state === 'dizzy') {
           const c = f.ctrl;
           c.mx = 0; c.punch = false; c.run = false; c.jump = false; c.hop = false; c.crouch = false;
-        } else if (updateFlyerAI(f, dt, opp, visible)) {
-          // полёт ведёт себя сам
-        } else if (!airborne) {
+        } else {
           f.autopilot.update(dt, f, opp, visible);
         }
       } else {
@@ -380,7 +383,7 @@ Object.assign(Game, {
 
   // ------------------------------------------------------------------ рендер
   render() {
-    const ctx = this.ctx, S = this.S, W = this.W, H = 540;
+    const ctx = this.ctx, S = this.S, W = this.W, H = this.H;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none';
     ctx.clearRect(0, 0, this.cv.width, this.cv.height);
@@ -400,17 +403,9 @@ Object.assign(Game, {
     const blood = this.fx.bloodField;
     if (this.bloodVersion !== blood.version) {
       clearPixelLayer(this.bloodLayer); blood.drawBase(this.bloodLayer.ctx);
-      clearPixelLayer(this.puddleMaskLayer); blood.drawReflectionMask(this.puddleMaskLayer.ctx, this.puddleMaskLayer.scale);
-      if (!blood.hasPuddles()) clearPixelLayer(this.reflectionLayer);
       this.bloodVersion = blood.version;
     }
     ctx.drawImage(this.bloodLayer.canvas, 0, 0, W, H);
-    if (blood.hasPuddles(blood.ground)) {
-      clearPixelLayer(this.reflectionLayer);
-      blood.drawReflections(this.reflectionLayer.ctx, this.fighters, this.time,
-        this.puddleMaskLayer.canvas, drawReflectedFighter);
-      ctx.save(); ctx.globalAlpha = .16; ctx.drawImage(this.reflectionLayer.canvas, 0, 0, W, H); ctx.restore();
-    }
 
     const dependent = f => ['choked', 'counter_carried'].includes(f.state) || !!f.assistedBy;
     const baseOrder = [...this.fighters.filter(f => f.hp <= 0),
@@ -467,9 +462,6 @@ Object.assign(Game, {
 
     // пыль от толчков, слэмов и падений
     this.drawDust(ctx);
-
-    // лазер из глаз: луч и свечение рисуются поверх тел
-    for (const f of this.fighters) if (f.flight) drawFlightFX(ctx, f);
 
     // эффекты, кровь в воздухе, звёздочки после нокдауна
     clearPixelLayer(this.fxLayer);

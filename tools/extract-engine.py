@@ -269,53 +269,44 @@ s.rep("this.attackWait-=dt;this.hopCD-=dt;this.farCD-=dt;this.laserCD-=dt;",
 # ------------------------------------------------------------------ 15. темп боя и класс летунов
 s.rep("""import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';""",
 """import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
-import { COMBAT_TUNING } from './classes';
-import { postHitTick, dizzyState, dizzyPose } from './combat';
-import { flightTick, flightState, flightPose, carriedState, isFlying } from './flyer';""")
+import { postHitTick, dizzyState, dizzyPose, COMBAT_TUNING } from './combat';""")
 
 # тик темпа/полёта до машины состояний
 s.rep("""    this.t+=dt;this.st+=dt;const c=this.ctrl;""",
 """    this.t+=dt;this.st+=dt;const c=this.ctrl;
-    postHitTick(this,dt);flightTick(this,dt,targetOpp,allFighters);""")
+    postHitTick(this,dt);""")
 
 # состояния: оглушение и весь полёт
 s.rep("""    switch(this.state){
      case 'spawn':{""",
 """    switch(this.state){
      case 'dizzy':{dizzyState(this,dt);break;}
-     case 'fly_start':case 'fly_climb':case 'fly_cruise':case 'fly_hover':case 'fly_laser':
-     case 'fly_dive':case 'fly_slam':case 'fly_grab':case 'fly_carry':case 'fly_hit':
-     case 'fly_land':case 'fly_rise':case 'fly_stoop':case 'fly_ram':case 'fly_brake':{
-       flightState(this,dt,targetOpp,allFighters);break;}
-     case 'fly_carried':{carriedState(this,dt);break;}
      case 'spawn':{""")
 
 # позы: полёт и оглушение важнее обычной позы состояния
 s.rep("""    const s=this.state,t=this.t,isHL=this.skin==='homelander';
     switch(s){""",
 """    const s=this.state,t=this.t,isHL=this.skin==='homelander';
-    if(this.flyPoseNow)return this.flyPoseNow();
     if(s==='dizzy')return dizzyPose(this);
     switch(s){""")
 
-# в воздухе парение не нужно: высоту держит сам полёт
-s.rep("""    }else if(['stagger_fall',""",
-"""    }else if(!/^fly_/.test(this.state)&&['fly_carried','stagger_fall',""")
+# парение в воздухе — как в оригинале
 
 # плащ: на малой скорости висит вниз, на большой уносится назад
 s.rep("bx*(180+wave*190)*fk", "bx*(70+wave*170)*fk*(.4+fastK*1.35)")
 s.rep("by*(140+wave*190)*fk", "by*(55+wave*150)*fk*(.4+fastK*1.35)")
 
-# высоту полёта ведёт flightState, а не общая гравитация
-s.rep("""    if(!['ragdoll','spawn','lamp_hang'].includes(this.state)&&(this.y>0||this.vy>0)){""",
-"""    if(!['ragdoll','spawn','lamp_hang'].includes(this.state)&&!this.state.startsWith('fly_')&&(this.y>0||this.vy>0)){""")
+# кровь ложится на линию пола: профиль, без ухода в глубину плиты
+s.rep("fy:floor+field.range(2,20),floor,venous,life:2.5,fleck,shape",
+      "fy:floor-field.range(0,3),floor,venous,life:2.5,fleck,shape")
+s.rep("""fy:floor+field.range(2,20),floor,venous,
+      life:1.2""", """fy:floor-field.range(0,3),floor,venous,
+      life:1.2""")
+s.rep("fy:floor+field.range(2,15)", "fy:floor-field.range(1,5)")
 
-# снизу по летящему не попасть: разница высот больше вытянутой руки — мимо
-s.rep("""  takeHit(att,a,point){
-    if(areAllies(this,att))return;""",
-"""  takeHit(att,a,point){
-    if(areAllies(this,att))return;
-    if(a.laser!==true&&this.y-(att.y||0)>96)return;""")
+# головы чуть крупнее: портрет читается в профиль
+s.rep("const height = f.skin === 'tubtrooper' ? 49 : 44;",
+      "const height = f.skin === 'tubtrooper' ? 54 : 48;")
 
 # оглушённого бьют больнее
 s.rep("this.hp=Math.max(0,this.hp-a.dmg);",
