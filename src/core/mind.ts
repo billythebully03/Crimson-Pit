@@ -18,7 +18,7 @@
 import { Game } from './world';
 import { startFlourish } from './combat';
 import { clinchOf, startClinch } from './clinch';
-import { abilityReady, abilityBusy, castAbility } from './abilities';
+import { abilityReady, abilityBusy, castAbility, sofaOverhead } from './abilities';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 const DOWN = ['ragdoll', 'getup', 'spawn'];
@@ -70,6 +70,23 @@ export function updateMind(f, dt, opp, all) {
     c.hop = false; c.crouch = false; c.atk = undefined;
     return true;
   }
+
+  /*  ---- 0б. Рефлекс. Над бойцом падает диван — из-под него уходят бегом.
+   *  Реакция не мгновенная: у каждого своя задержка (0.10–0.30 с из 0.52 с
+   *  полёта), поэтому кто-то успевает, а кто-то ловит диван серединой. Из
+   *  середины удара и из нокдауна не выходят: там уже поздно. */
+  const drop = sofaOverhead(f);
+  if (drop) {
+    if (f.sofaT === undefined || f.sofaT === null) f.sofaT = Game.time + rnd(.10, .30);
+    if (Game.time >= f.sofaT && (st === 'idle' || st === 'run' || st === 'guard')) {
+      const away = f.x < drop.cx ? -1 : 1;
+      c.mx = away; c.run = true; c.punch = false; c.jump = false;
+      c.hop = false; c.crouch = false; c.atk = undefined;
+      f.dir = away;
+      if (st === 'guard') { f.state = 'idle'; f.st = 0; }
+      return true;
+    }
+  } else if (f.sofaT) f.sofaT = null;
 
   // ---- 0c. Способность. Джейн роняет диван с любой дистанции, но не посреди
   //         своей серии: она ждёт своей стойки — идёт, стоит или держит блок.

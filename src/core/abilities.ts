@@ -37,6 +37,7 @@ const T = {
   fade: .45,          // и сколько растворяется
 };
 const GESTURE = T.rise + T.top + T.slam;
+const JOLT = .16;      // подскок дивана после удара о пол
 const IMPACT_AT = GESTURE + T.fall;
 
 /*  Дуга замаха. Угол отмеряется в локальной системе бойца: 0 — вперёд,
@@ -85,6 +86,21 @@ export function abilityBusy(f) {
   return !!c && c.t < GESTURE;
 }
 
+/*  Над этим бойцом сейчас падает диван? Возвращает запись заклинания и центр
+ *  падения. Нужно рефлексу в mind.ts: из-под дивана можно уйти, если не
+ *  поздно и если ты не в середине удара. */
+export function sofaOverhead(f) {
+  const list = Game.abilities;
+  if (!list || !list.length || !f) return null;
+  for (let i = 0; i < list.length; i += 1) {
+    const c = list[i];
+    if (c.hit || c.t < GESTURE || c.caster === f || !c.victim) continue;
+    const cx = c.x + SOFA_W / 2;
+    if (Math.abs(f.x - cx) < 170) return { c, cx };
+  }
+  return null;
+}
+
 export function abilityReady(f) {
   if (!f || f.hp <= 0) return false;
   if (!abilitiesOf(f.skin).length) return false;
@@ -114,8 +130,8 @@ export function castAbility(f, v) {
     def, caster: f, victim: v, dir, t: 0,
     x: v.x - SOFA_W / 2,
     gy: v.gy,
-    y: -SOFA_H - 26,            // откуда падает: за верхним краем кадра
-    drop: 0,
+    y: -SOFA_H - 40,            // откуда падает: за верхним краем кадра
+    drop: 0, rot: -.16, hopT: 0, stay: 0,
     hit: false, missed: false,
     torn: false, pinned: false, released: false,
     kind: null, squash: 0, alpha: 1, life: 0,
@@ -136,20 +152,47 @@ export function resetAbilities() {
  *  сиденья в координатах спрайта (SEAT.x, SEAT.y) — то же место, что и в арте. */
 const seatHole = c => ({ x: c.x + SEAT.x, y: c.gy - SOFA_H + SEAT.y });
 
+/*  Приземление. Удар тяжёлый: пыль идёт волной по всей ширине, диван
+ *  подпрыгивает на пару пикселей и садится, а жертва может оказаться в дыре,
+ *  под краем (тогда её сбивает в сторону) или вообще не под диваном. */
 function landSofa(c) {
   c.y = c.gy - SOFA_H;
+  c.rot = 0;
   c.hit = true;
   c.squash = 1;
+  c.hopT = JOLT;
   const cx = c.x + SOFA_W / 2;
-  Game.dustBurst(c.x + 30, c.gy, .45, 0);
-  Game.dustBurst(c.x + SOFA_W - 30, c.gy, .45, 0);
+  for (let i = 0; i < 3; i += 1) {
+    const dx = c.x + SOFA_W * (i + .5) / 3;
+    Game.dustBurst(dx, c.gy, .5, Math.sign(dx - cx) * .7);
+  }
+  if (Game.fx.landing) Game.fx.landing(cx, c.gy, .8);
 
   const v = c.victim;
-  const caught = v && v.hp > 0 && Math.abs(v.x - cx) < 54;
+  const dx = v ? Math.abs(v.x - cx) : 999;
+  const caught = v && v.hp > 0 && dx < 46;
+  c.stay = caught ? T.pin + T.hold : 2.2;
+
   if (!caught) {
     c.missed = true;
-    for (let i = 0; i < 6; i += 1) {
-      c.bits.push({ x: cx + rnd(-16, 16), y: c.gy - 46, vx: rnd(-70, 70), vy: rnd(-120, -30), life: rnd(1.4, 2.6), max: 2.6, r: rnd(1.2, 2.4), fluff: true });
+    // из пасти выбивает набивку — даже когда в диван никого не поймали
+    for (let i = 0; i < 7; i += 1) {
+      c.bits.push({ x: cx + rnd(-18, 18), y: c.gy - 46, vx: rnd(-80, 80), vy: rnd(-130, -40), life: rnd(1.4, 2.6), max: 2.6, r: rnd(1.2, 2.4), fluff: true });
+    }
+    // Край дивана — тоже удар. Кто не успел отойти, того сбивает в сторону:
+    // диван не «промахивается», он бьёт не серединой, а краем.
+    if (v && v.hp > 0 && dx < 128 && ['idle', 'run', 'guard', 'hit'].includes(v.state) && v.y < 40) {
+      c.kind = 'clip';
+      const away = v.x >= cx ? 1 : -1;
+      v.hp = Math.max(0, v.hp - 9);
+      Game.fx.blood(v.x, v.gy - 60, away, 4, .3, v.gy);
+      if (v.hp <= 0) Game.ko(v, c.caster, {});
+      else {
+        v.breakChoke(); v.breakAssist();
+        v.toRagdoll(away * 330, -260);
+        if (v.rag) v.rag.t = Math.min(v.rag.t || 0, 1.2);
+      }
+      Game.dustBurst(v.x, v.gy, .35, away * .5);
     }
     return;
   }
@@ -157,10 +200,9 @@ function landSofa(c) {
   // Урон. Диван тяжёлый: четверть здоровья снимается сразу.
   v.hp = Math.max(0, v.hp - 26);
   Game.fx.blood(cx + rnd(-6, 6), c.gy - 56, c.dir, 7, .42, c.gy);
-  if (Game.fx.landing) Game.fx.landing(cx, c.gy, .7);
 
   if (v.hp <= 0) { c.kind = 'kill'; flatten(c, v); }
-  else { c.kind = 'pin'; c.torn = true; pin(c, v); }
+  else { c.kind = 'pin'; c.torn = true; c.stay = T.pin + T.hold; pin(c, v); }
 }
 
 /*  Нелетальный удар: враг проваливается в сиденье по пояс. Тело ведётся
@@ -184,23 +226,30 @@ function pin(c, v) {
   }
 }
 
-/*  Куда тянется тело внутри дивана: таз — в дыре, плечи и голова ещё видны
- *  над сиденьем, руки свисают на переднюю кромку, ноги поджаты внутри. */
+/*  Куда тянется тело внутри дивана. Таз ровно на линии пасти (SEAT.y) —
+ *  поэтому «по пояс» читается буквально: ниже талии снаружи ничего нет.
+ *  Корпус держится прямым (спина к спинке), голова над спинкой, локти широко
+ *  на валики, кисти вцепились в кромку сиденья, ноги сложены в темноте. */
 function pinTargets(c) {
   const h = seatHole(c);
   const d = c.dir;
   return {
-    pel: { x: h.x + d * 1, y: h.y - 2 },
-    neck: { x: h.x + d * 3, y: h.y - 44 },
-    head: { x: h.x + d * 5, y: h.y - 60 },
-    eN: { x: h.x + d * 31, y: h.y - 6 },
-    wN: { x: h.x + d * 45, y: h.y - 13 },
-    eF: { x: h.x - d * 29, y: h.y - 5 },
-    wF: { x: h.x - d * 42, y: h.y - 12 },
-    kN: { x: h.x + d * 8, y: h.y - 4 },
-    aN: { x: h.x + d * 12, y: h.y + 6 },
-    kF: { x: h.x - d * 7, y: h.y - 4 },
-    aF: { x: h.x - d * 10, y: h.y + 6 },
+    // корпус прямой, спина к спинке: таз на линии пасти, голова над диваном
+    pel: { x: h.x, y: h.y - 2 },
+    neck: { x: h.x + d * 3, y: h.y - 46 },
+    head: { x: h.x + d * 7, y: h.y - 66 },
+    // ближняя рука вскинулась над головой — он машет, а не сидит на диване
+    eN: { x: h.x + d * 31, y: h.y - 60 },
+    wN: { x: h.x + d * 40, y: h.y - 84 },
+    // дальняя ушла в диван целиком: её и не видно — это и продаёт «внутри»
+    eF: { x: h.x - d * 22, y: h.y - 6 },
+    wF: { x: h.x - d * 30, y: h.y + 8 },
+    // ноги поджаты в темноте: ниже царги дивана просвет, оттуда торчали бы
+    // ботинки, поэтому колени и стопы держим выше её кромки
+    kN: { x: h.x + d * 15, y: h.y + 16 },
+    aN: { x: h.x + d * 7, y: h.y + 26 },
+    kF: { x: h.x - d * 13, y: h.y + 18 },
+    aF: { x: h.x - d * 5, y: h.y + 28 },
   };
 }
 
@@ -382,24 +431,27 @@ export function abilityTick(dt) {
       f.vx *= .5;
     }
 
-    // падение: диван подтягивается к жертве, тень на полу растёт
+    /*  Падение. Диван не доводится за жертвой: он летит туда, куда его
+     *  позвали, поэтому отбежать — рабочий план. Приходит чуть наклонённым и
+     *  выравнивается к полу, тень на полу под ним растёт. */
     if (!c.hit && c.t >= GESTURE) {
       const u = clamp((c.t - GESTURE) / T.fall, 0, 1);
       c.drop = u;
-      c.y = mix(-SOFA_H - 26, c.gy - SOFA_H, u * u);
-      if (v && v.hp > 0) c.x += (v.x - (c.x + SOFA_W / 2)) * .10;
+      c.y = mix(-SOFA_H - 40, c.gy - SOFA_H, u * u);
+      c.rot = -.16 * (1 - u) * (1 - u);
     }
     if (!c.hit && c.t >= IMPACT_AT) landSofa(c);
 
     if (c.hit) {
       c.life += dt;
-      if (c.squash > 0) c.squash = Math.max(0, c.squash - dt * 7);
+      if (c.squash > 0) c.squash = Math.max(0, c.squash - dt * 9);
+      if (c.hopT > 0) c.hopT = Math.max(0, c.hopT - dt);
       if (c.pinned) {
         if (!v || v.hp <= 0) release(c);
         else if (c.life > T.pin) release(c);
         else holdPin(c, dt);
       }
-      const out = T.pin + T.hold;
+      const out = c.stay || T.pin + T.hold;
       if (c.life > out) c.alpha = Math.max(0, 1 - (c.life - out) / T.fade);
       if (c.alpha <= 0) {
         if (c.kind === 'pin') decal(c);
@@ -468,11 +520,20 @@ function drawShadow(g, c) {
 function drawSofa(g, c, front) {
   const A = sofaArt();
   const img = front ? (c.torn ? A.torn : A.front) : A.back;
-  const squash = c.squash > 0 ? 1 - c.squash * .05 : 1;
-  const x = Math.round(c.x), y = Math.round(c.y);
+  const squash = c.squash > 0 ? 1 - c.squash * .06 : 1;
+  const hop = c.hopT > 0 ? Math.sin((1 - c.hopT / JOLT) * Math.PI) * 4.5 : 0;
+  const rot = c.rot || 0;
+  const x = Math.round(c.x), y = Math.round(c.y - hop);
   g.globalAlpha = c.alpha;
   g.imageSmoothingEnabled = false;
-  if (squash !== 1) {
+  if (rot) {
+    // наклон вокруг нижней кромки: диван «встаёт» на пол, а не висит
+    g.save();
+    g.translate(x + SOFA_W / 2, y + SOFA_H);
+    g.rotate(rot);
+    g.drawImage(img, -SOFA_W / 2, -SOFA_H, SOFA_W, SOFA_H);
+    g.restore();
+  } else if (squash !== 1) {
     g.drawImage(img, x, y + SOFA_H * (1 - squash), SOFA_W, Math.max(2, SOFA_H * squash));
   } else {
     g.drawImage(img, x, y);
@@ -522,13 +583,14 @@ function drawDebris(g) {
 export function drawAbilitiesBack(g) {
   if ((!Game.abilities || !Game.abilities.length) && !debris.length) return;
   paintLayer(g, q => {
+    // куски летят из-за дивана: пока они не вышли из-за силуэта, их не видно
+    drawDebris(q);
     for (const c of Game.abilities || []) {
       drawShadow(q, c);
       drawSofa(q, c, false);
       if (!(c.pinned && !c.released)) drawSofa(q, c, true);
-      drawBits(q, c);
     }
-    drawDebris(q);
+    for (const c of Game.abilities || []) drawBits(q, c);
   });
 }
 

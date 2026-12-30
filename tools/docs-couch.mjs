@@ -63,7 +63,10 @@ for (let k = 0; k < 60 * 2.6; k += 1) {
   for (const f of Game.fighters) {
     if (f === jane || f === foe) continue;
     const edge = f.x < mid ? Game.minX + 70 : Game.maxX - 70;
-    if (Math.abs(f.x - mid) < 300) { f.x = edge; f.y = 0; f.vy = 0; }
+    // труп лежит там, где его уронили, и его x уже ничего не двигает: тело
+    // тянется за точками регдолла, поэтому такого просто убираем из кадра
+    if (Math.abs(f.x - mid) < 280) f.hideBody = true;
+    else if (f.rag && Math.abs(f.rag.p.pel.x - mid) < 280) f.hideBody = true;
     f.x += (edge - f.x) * .12;
     f.vx = 0;
   }
