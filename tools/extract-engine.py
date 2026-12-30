@@ -445,6 +445,15 @@ s.rep("""    if(this.dragBody&&this.dragBody.rig){""",
     }
     if(this.dragBody&&this.dragBody.rig){""")
 
+# ------------------------------------------------------------------ 18. отскок тела
+# ядро знает настоящую скорость удара о пол — отдаём её в игровой слой
+s.rep("""          if(vy>2.4&&this.imp<=0)this.impact(p,vy);""",
+"""          if(vy>2.4&&this.imp<=0)this.impact(p,vy);
+          // Отскок считаем на каждом контакте: скорость берём по тазу, а не по
+          // точке — иначе первое касание рукой съедает порог.
+          const vyb=this.p.pel.y-this.p.pel.py;
+          if(vyb>4.2&&Game.ragBounce)Game.ragBounce(f,vyb,p);""")
+
 s.L += ['', '/* ============================ EXPORTS ДЛЯ ИГРОВОГО СЛОЯ ============================ */',
         'export { Fighter, FX, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,',
         '  drawFighterBody, drawFighterFrontArm, drawFighterHead, drawFighterShadow,',

@@ -2152,6 +2152,10 @@ class Ragdoll{
           const vy=p.y-p.py;
           if(surface)ragdollPropImpact(Game,f,surface.prop,Math.max(0,vy/HSTEP));
           if(vy>2.4&&this.imp<=0)this.impact(p,vy);
+          // Отскок считаем на каждом контакте: скорость берём по тазу, а не по
+          // точке — иначе первое касание рукой съедает порог.
+          const vyb=this.p.pel.y-this.p.pel.py;
+          if(vyb>4.2&&Game.ragBounce)Game.ragBounce(f,vyb,p);
           p.y=lim;p.py=p.y+(vy>0?vy*.06:-vy);contacts.add(p);
         }
         if(p.x<f.minX-30){p.x=f.minX-30;p.px=p.x;}
