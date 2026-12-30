@@ -37,7 +37,7 @@ function fresh(f) {
     combo: null, comboI: 0, comboGap: 0, comboCD: rnd(.6, 2),
     counterCD: 0, finishT: 0,
     regroupT: 0, regroupDir: 0, regroupCD: 0,
-    baitT: 0, baitCD: rnd(2, 5),
+    baitT: 0, baitCD: rnd(2, 5), pileT: 0,
     drag: null, dragGrab: false, dragT: 0, dragCD: rnd(4, 9), dragAcc: 0, dragDir: 1,
     flourishCD: rnd(4, 12),
   }));
@@ -51,7 +51,7 @@ export function updateMind(f, dt, opp, all) {
 
   m.sweepCD -= dt; m.comboCD -= dt; m.counterCD -= dt; m.finishT -= dt;
   m.regroupT -= dt; m.regroupCD -= dt; m.baitT -= dt; m.baitCD -= dt; m.flourishCD -= dt;
-  m.dragT -= dt; m.dragCD -= dt;
+  m.dragT -= dt; m.dragCD -= dt; m.pileT -= dt;
 
   const movable = st === 'idle' || st === 'run';
   // Серия продолжается и после удара: пока боец не сбит, план не бросаем.
@@ -66,6 +66,11 @@ export function updateMind(f, dt, opp, all) {
   const dx = opp ? opp.x - f.x : 0;
   const dist = Math.abs(dx);
   const toward = dx >= 0 ? 1 : -1;
+
+  // Свалка: рядом с жертвой уже есть другой живой боец, который её бьёт.
+  const pile = !!(live && all.some(e => e !== f && e !== opp && e.hp > 0 &&
+    Math.abs(e.x - opp.x) < 130 &&
+    (e.lastHitTarget === opp || (e.state === 'attack' && Math.abs(e.x - opp.x) < 130))));
 
   // ---- 1. Серия. Начатая серия доигрывается до конца: левая-правая-левая.
   if (m.combo) {
@@ -122,8 +127,21 @@ export function updateMind(f, dt, opp, all) {
     return true;
   }
 
+  // ---- 3а. Свалка: на этой жертве уже висит другой — вступаю сразу, без
+  //          случайного порога, и стараюсь зайти с другой стороны.
+  if (live && pile && m.comboCD <= 0 && dist < 168 && dist > 36 && f.y < 6) {
+    take();
+    f.dir = toward;
+    if (dist > 120) { c.mx = toward; c.run = dist > 190; return true; }
+    m.combo = COMBOS[(Math.random() * COMBOS.length) | 0].slice();
+    m.comboI = 0; m.comboGap = rnd(0, .05);
+    m.pileT = rnd(.7, 1.4);            // пока идёт свалка — не отступаю
+    return true;
+  }
+
   // ---- 3. Начать серию вблизи.
-  if (live && m.comboCD <= 0 && dist < 152 && f.y < 6 && dist > 40 && Math.random() < dt * 2.6) {
+  const wear = Math.max(0, Math.min(1, 1 - f.hp / Math.max(1, f.maxHp || 100)));
+  if (live && m.comboCD <= 0 && dist < 152 && f.y < 6 && dist > 40 && Math.random() < dt * 2.6 * (1 - .4 * wear)) {
     take();
     f.dir = toward;
     m.combo = COMBOS[(Math.random() * COMBOS.length) | 0].slice();
@@ -204,7 +222,7 @@ export function updateMind(f, dt, opp, all) {
     c.mx = room > 70 ? away : 0;
     return true;
   }
-  if (live && f.hp < f.maxHp * .4 && m.baitCD <= 0 && m.sweepCD <= 0) {
+  if (live && m.pileT <= 0 && f.hp < f.maxHp * .4 && m.baitCD <= 0 && m.sweepCD <= 0) {
     if (dist > 140 && dist < 300) { m.baitT = rnd(.6, 1); m.baitCD = rnd(3, 6); return true; }
     m.baitCD = rnd(1, 2);
   }
@@ -217,33 +235,36 @@ export function updateMind(f, dt, opp, all) {
     const threatNear = opp && opp.hp > 0 && dist < 250;
     if (!ok || m.dragT <= 0 || threatNear) {
       if (ok) body.draggedBy = null;
+      f.dragBody = null;
       m.drag = null; m.dragGrab = false; m.dragT = 0; m.dragCD = rnd(6, 13);
     } else {
       take();
-      const bx = body.rag.p.pel.x;
+      // Нога, за которую берутся: ближайшая к бойцу стопа.
+      const R = body.rag.p;
+      const ankle = Math.abs(R.aN.x - f.x) <= Math.abs(R.aF.x - f.x) ? R.aN : R.aF;
       if (!m.dragGrab) {
-        // подойти к телу и взяться за ногу
-        f.dir = bx >= f.x ? 1 : -1;
-        if (Math.abs(bx - f.x) > 30) {
-          c.mx = f.dir; c.run = Math.abs(bx - f.x) > 120;
+        // подойти к стопе и взяться за неё
+        f.dir = ankle.x >= f.x ? 1 : -1;
+        if (Math.abs(ankle.x - f.x) > 34) {
+          c.mx = f.dir; c.run = Math.abs(ankle.x - f.x) > 120;
           return true;
         }
         m.dragGrab = true;
+        f.dragBody = body;                 // с этого кадра руки держат ногу
         m.dragDir = (f.maxX - f.x) > (f.x - f.minX) ? 1 : -1;
       }
-      // Тянем спиной вперёд, лицом к телу: рука сзади, тело ползёт следом.
+      // Тянем спиной вперёд, лицом к телу: корпус наклонён, шаг короткий.
       const face = -m.dragDir;
       f.dir = face;
       c.noFace = true;
       const room = m.dragDir > 0 ? f.maxX - f.x : f.x - f.minX;
-      c.mx = room > 26 ? m.dragDir : 0;
-      const target = f.x + face * 30;
-      const bx2 = body.rag.p.pel.x;
-      const pull = Math.max(-7, Math.min(7, target - bx2));
-      if (Math.abs(pull) > .2) {
-        for (const k in body.rag.p) {
-          const pt = body.rag.p[k]; pt.x += pull; pt.px += pull;
-        }
+      // С усилием: тянем рывками, а не ровным шагом.
+      const tug = Math.sin(Game.time * 5.1) > -.35 ? 1 : .2;
+      c.mx = room > 26 ? m.dragDir * tug : 0;
+      const target = f.x + face * 32;
+      const pull = Math.max(-6, Math.min(6, target - ankle.x));
+      if (Math.abs(pull) > .15) {
+        for (const k in R) { const pt = R[k]; pt.x += pull; pt.px += pull; }
       }
       m.dragAcc -= dt;
       if (m.dragAcc <= 0 && Math.abs(pull) > 1.1) {
@@ -251,11 +272,10 @@ export function updateMind(f, dt, opp, all) {
         const bf = Game.fx && Game.fx.bloodField;
         if (bf) {
           const gy = body.gy;
-          // мазок идёт от плеча, голова оставляет отдельные капли
-          bf.add(bx2 + rnd(-6, 6), gy + rnd(-2, 0), 'drip', 1, false, gy, -m.dragDir * 50);
+          // мазок идёт от туловища, голова оставляет отдельные капли
+          bf.add(R.pel.x + rnd(-6, 6), gy + rnd(-2, 0), 'drip', 1, false, gy, -m.dragDir * 50);
           if (Math.random() < .55) {
-            const hp = body.rag.p.head;
-            bf.add(hp.x + rnd(-8, 8), gy + rnd(-2, 2), 'drip', 1, false, gy, -m.dragDir * 40);
+            bf.add(R.head.x + rnd(-8, 8), gy + rnd(-2, 2), 'drip', 1, false, gy, -m.dragDir * 40);
           }
         }
       }
@@ -268,7 +288,7 @@ export function updateMind(f, dt, opp, all) {
       const body = all.find(e => e !== f && e.hp <= 0 && e.rag && e.rag.frozen &&
         !e.draggedBy && Math.abs(e.x - f.x) < 300);
       if (body) {
-        m.drag = body; body.draggedBy = f; m.dragGrab = false;
+        m.drag = body; body.draggedBy = f; m.dragGrab = false; f.dragBody = null;
         m.dragT = rnd(2.4, 4.4); m.dragAcc = 0;
         return true;
       }

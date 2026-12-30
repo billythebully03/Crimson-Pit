@@ -110,3 +110,42 @@ export function postHitTick(f, dt) {
     if (f.revengeT <= 0) f.revengeOn = null;
   }
 }
+
+/*  Волочение тела. Боец идёт спиной вперёд, лицом к трупу, наклонён к нему,
+ *  колени согнуты, шаг короткий и тяжёлый: видно, что тащит вес. Руки на
+ *  ноге ставит ядро (IK на голень), здесь только корпус и ноги. */
+export function dragPose(f) {
+  const ph = (f.t || 0) * 4.6;
+  const s = Math.sin(ph), step = Math.max(0, s), lift = Math.max(0, -s);
+  return P({
+    H: 64 + step * 2, tl: 40 + s * 3.5, hd: 17 + s * 2, px: 5 - s * 1.5,
+    a1: 66, e1: 34, c1: 0, a2: 58, e2: 40, c2: 0,
+    f1x: 21 + s * 10, f1h: step * 6, fa1: s * 12,
+    f2x: -21 - s * 9, f2h: lift * 6, fa2: -s * 12,
+    mo: .08 * step,
+  });
+}
+
+/*  Износ. Чем меньше здоровья, тем ниже корпус и тяжелее плечи: боец
+ *  подбирает руку к ушибленному боку, голова опущена, шаг короче. Это поза,
+ *  а не состояние, поэтому её можно накладывать на ходьбу и на стойку. */
+export function wearPose(tp, f) {
+  if (!f || f.hp <= 0) return tp;
+  // только свободные позы: авторские позы ударов и падений не трогаем
+  if (!['idle', 'run', 'guard', 'duck'].includes(f.state)) return tp;
+  const w = Math.max(0, Math.min(1, 1 - f.hp / Math.max(1, f.maxHp || 100)));
+  if (w < .18) return tp;
+  const k = Math.min(1, (w - .18) / .82);
+  const out = Object.assign({}, tp);
+  const breath = Math.sin((f.t || 0) * (3.1 + k * 3.4)) * k;
+  out.H -= 3 + 5 * k + breath * 1.2;
+  out.tl += 4 + 7 * k;
+  out.hd += 3 + 9 * k;
+  out.px -= 1.5 * k;
+  // передняя рука подобрана к рёбрам, кисть на боку
+  out.a1 = out.a1 * (1 - .55 * k) + 26 * .55 * k;
+  out.e1 = out.e1 * (1 - .45 * k) + 118 * .45 * k;
+  out.c1 = 1;
+  out.mo = Math.max(out.mo || 0, breath * .35);
+  return out;
+}

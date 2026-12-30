@@ -11,7 +11,7 @@ import {
   fighterStillFalling, FX, newWounds, bodyHit, injure,
 } from './engine';
 import { Game } from './world';
-import { drawArena, ARENA_EDGE, ARENA_GROUND } from './arena';
+import { drawArena, drawFloorTexture, ARENA_EDGE, ARENA_GROUND } from './arena';
 import { SKIN_META, SKINS } from './characters';
 import { updateMind } from './mind';
 import { CHARACTER_STATS } from './PibsPhy6/WeightPhysic';
@@ -106,6 +106,9 @@ Object.assign(Game, {
     const bg = this.bg.getContext('2d');
     bg.setTransform(bodyScale, 0, 0, bodyScale, 0, 0);
     drawArena(bg, this.W, this.H, this.gy);
+    // текстура пола живёт отдельным слоем и рисуется ПОВЕРХ крови
+    this.floorTex = makeLayer(this.W, this.H, bodyScale);
+    drawFloorTexture(this.floorTex.ctx, this.W, this.H, this.gy);
 
     const keep = this.dc && this.dc.width > 0 ? this.dc : null;
     const old = document.createElement('canvas');
@@ -177,7 +180,8 @@ Object.assign(Game, {
       if (other.chokeTarget === f || other.chokedBy === f) other.breakChoke();
       if (other.assistTarget === f || other.assistedBy === f) other.breakAssist();
       for (const key of ['shoveTarget', 'rollTarget', 'lastHitTarget', 'dodgedBy',
-        'overextendFor', 'flankTarget', 'lampPullTarget', 'duckTarget']) if (other[key] === f) other[key] = null;
+        'overextendFor', 'flankTarget', 'lampPullTarget', 'duckTarget', 'dragBody']) if (other[key] === f) other[key] = null;
+      if (other.mind && other.mind.drag === f) { other.mind.drag = null; other.mind.dragGrab = false; }
     }
     return true;
   },
@@ -329,7 +333,12 @@ Object.assign(Game, {
         (o.state === 'attack' || o.dive || o.state === 'run');
       // Обидчика помнят: к нему идут охотнее, чем к случайному соседу.
       const grudge = o === f.revengeOn ? 140 : 0;
-      const score = dist + Math.min(600, vertical * .6) + downPenalty - (threatening ? 75 : 0) - grudge;
+      // Свалка: жертву, на которой уже висит другой живой боец, бьют охотнее.
+      const pile = this.fighters.some(e => e !== f && e !== o && e.hp > 0 &&
+        Math.abs(e.x - o.x) < 150 &&
+        (e.lastHitTarget === o || (e.state === 'attack' && Math.abs(e.x - o.x) < 150)));
+      const swarm = pile ? 80 : 0;
+      const score = dist + Math.min(600, vertical * .6) + downPenalty - (threatening ? 75 : 0) - grudge - swarm;
       if (score < bestScore) { bestScore = score; best = o; }
     }
     return best;
@@ -426,6 +435,8 @@ Object.assign(Game, {
       this.bloodVersion = blood.version;
     }
     ctx.drawImage(this.bloodLayer.canvas, 0, 0, W, H);
+    // общее зерно поверх крови: пол и лужа получают одну и ту же текстуру
+    if (this.floorTex) ctx.drawImage(this.floorTex.canvas, 0, 0, W, H);
 
     const dependent = f => ['choked', 'counter_carried'].includes(f.state) || !!f.assistedBy;
     const baseOrder = [...this.fighters.filter(f => f.hp <= 0),

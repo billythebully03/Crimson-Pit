@@ -279,17 +279,28 @@ export class BloodField {
           : ['#3f0710', '#330610', '#27050c', '#1b0409'][depth];
         g.fillRect(x * Q, y * Q, Q, Q);
       }
-      // внутренность на полтона светлее — плоская, без градиента
-      g.fillStyle = venous ? '#310810' : '#4e0913'; g.beginPath();
+      // Внутренность не светлее поверхности: впитавшаяся кровь темнее плиты,
+      // а не ярче её. Плоский тон, без градиента.
+      g.fillStyle = venous ? '#2a070e' : '#420812'; g.beginPath();
       for (const group of groups) for (const k of group.cells) if (this.isInterior(k))
         g.rect(column(k) * Q, row(k) * Q, Q, Q);
       g.fill();
-      // зерно: клетки разной плотности, как впитавшаяся влага
-      g.fillStyle = venous ? '#3a0a12' : '#58101a'; g.beginPath();
+      // Зерно: только тёмные клетки — кровь заполняет поры плиты, а не
+      // подсвечивает их. Плюс там, где под пятном тёмная пора плиты, клетка
+      // уходит на тон глубже: кровь и пол живут на одной сетке.
+      g.fillStyle = venous ? '#2c0810' : '#4a0c15'; g.beginPath();
       for (const group of groups) for (const k of group.cells) {
         if (!this.isInterior(k)) continue;
         const x = column(k), y = row(k);
         if (hashOf(x, y) % 5 < 2) g.rect(x * Q, y * Q, Q, Q);
+      }
+      g.fill();
+      g.fillStyle = venous ? '#1c0409' : '#2c060d'; g.beginPath();
+      for (const group of groups) for (const k of group.cells) {
+        if (!this.isInterior(k)) continue;
+        const x = column(k), y = row(k);
+        const plate = (Math.imul(x * Q + 13, 2654435761) ^ Math.imul(y * Q + 7, 40503)) >>> 0;
+        if (plate % 5 === 0) g.rect(x * Q, y * Q, Q, Q);
       }
       g.fill();
       // тёмная кайма по верхнему краю: кровь въелась в поверхность
@@ -300,7 +311,7 @@ export class BloodField {
       }
       g.fill();
       // редкие яркие точки: кровь ещё не высохла
-      g.fillStyle = venous ? '#5e1220' : '#7a1220'; g.beginPath();
+      g.fillStyle = venous ? '#48101a' : '#5e1018'; g.beginPath();
       for (const group of groups) for (const k of group.cells) {
         if (!this.isInterior(k)) continue;
         const x = column(k), y = row(k);

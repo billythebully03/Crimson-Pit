@@ -32,8 +32,14 @@ export function drawArena(ctx, W, H, ground = ARENA_GROUND) {
   ctx.fillRect(0, ground, W, 1);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, ground + 1, W, 2);
-  // Зерно плиты: без него поверхность не читается и любая кровь на ней
-  // выглядит наклейкой. Блоки 6 px, яркость от хеша — текстура не мыльная.
+  ctx.restore();
+}
+
+/*  Зерно плиты. Рисуется не в статичную карту, а каждый кадр ПОВЕРХ крови:
+ *  тогда и пол, и лужа получают одну и ту же текстуру, и кровь читается
+ *  впечатанной в материал, а не наклеенной на него. Собирается один раз в
+ *  буфер (см. makeFloorTexture), в кадре остаётся один drawImage. */
+export function drawFloorTexture(ctx, W, H, ground) {
   for (let y = ground + 2; y < H; y += 6) {
     for (let x = 0; x < W; x += 6) {
       const h = (Math.imul(x + 13, 2654435761) ^ Math.imul(y + 7, 40503)) >>> 0;
@@ -54,6 +60,13 @@ export function drawArena(ctx, W, H, ground = ARENA_GROUND) {
     ctx.fillStyle = y % 28 === ground % 28 ? 'rgba(255,255,255,0.022)' : 'rgba(0,0,0,0.22)';
     ctx.fillRect(0, y, W, 1);
   }
-
-  ctx.restore();
+  // отдельные мелкие пиксели: плита шероховатая, а не полосатая
+  for (let y = ground + 3; y < H; y += 3) {
+    for (let x = 0; x < W; x += 3) {
+      const h = (Math.imul(x + 31, 2246822519) ^ Math.imul(y + 17, 3266489917)) >>> 0;
+      if (h % 11) continue;
+      ctx.fillStyle = h % 3 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.28)';
+      ctx.fillRect(x, y, 3, 3);
+    }
+  }
 }

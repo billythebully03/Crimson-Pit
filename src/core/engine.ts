@@ -21,7 +21,7 @@ import { TIE_N, TIE_SEG, CAPE_N, CAPE_SEG } from './PibsPhy6/ClothPhysic';
 import { RK } from './PibsPhy6/BodyPhysic';
 import { laserCutGeometry, splitArticulated, updateArticulated } from './severed';
 import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
-import { postHitTick, flourishPose } from './combat';
+import { postHitTick, flourishPose, dragPose, wearPose } from './combat';
 import { createBrain, roomFor } from './brains';
 import { Game } from './world';
 
@@ -3292,7 +3292,8 @@ class Fighter{
         }
         break;
       }
-      this.vx+=(c.mx*215-this.vx)*Math.min(1,dt*2.5);
+      const loadMul=(this.dragBody?.46:1)*(1-.32*clamp(1-this.hp/Math.max(1,this.maxHp),0,1));
+      this.vx+=(c.mx*215*loadMul-this.vx)*Math.min(1,dt*2.5);
       if(c.punch)this.startAttack(4);
       break;}
      case 'lamp_jump':{
@@ -3702,6 +3703,7 @@ class Fighter{
   }
   targetPose(){
     const s=this.state,t=this.t,isHL=this.skin==='homelander';
+    if(this.dragBody)return dragPose(this);
     if(this.flourishT>0)return flourishPose(this);
     switch(s){
      case 'spawn':{
@@ -3896,6 +3898,7 @@ class Fighter{
       this.x=clamp(this.rig.pel.x,this.minX,this.maxX);return;
     }
     let tp=this.targetPose();
+    if(!this.dragBody)tp=wearPose(tp,this);
     if(this.legInjuryTime>0&&['idle','run'].includes(this.state)&&Math.abs(this.vx)>8){
       // Asymmetric steps and a small weight shift make a shot leg visible in
       // motion while the wound remains attached to the underlying skin.
@@ -3911,6 +3914,14 @@ class Fighter{
     let pose=guarding?guardWobblePose(this.cur,this):this.cur;
     if(this.skin==='hector'&&this.chair?.attached)pose=seatedHectorPose(pose,this);
     let R=computeRig(pose,this.x,this.gy,this.y+(this.hoverY||0),this.dir,false);
+    if(this.dragBody&&this.dragBody.rig){
+      const B=this.dragBody.rig;
+      const near=Math.abs(B.aN.x-this.x)<=Math.abs(B.aF.x-this.x)?B.aN:B.aF;
+      const knee=near===B.aN?B.kN:B.kF,up=Math.sign(knee.x-near.x)||1;
+      aimArmWorld(R,'N',near.x,near.y-2);
+      aimArmWorld(R,'F',near.x+up*10,near.y-9);
+      R.cN=R.cF=0;
+    }
     if(this.state==='tactical_roll')rotateRollRig(R,this);
     if(this.skin==='hector'&&['idle','run','wheel_dodge','wheel_bump','hector_phone'].includes(this.state))poseWheelchairArms(R,this);
     if(this.state==='hector_phone')poseHectorPhone(R,this,Game.special);

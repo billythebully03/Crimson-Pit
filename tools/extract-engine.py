@@ -365,6 +365,36 @@ s.rep("""    if(this.hp<=0){
       Game.ko(this,att,Object.assign({},a,{noStagger:a.noStagger||!mayStagger}));return;
     }""")
 
+# ------------------------------------------------------------------ 16. волочение трупа и износ
+# поза волочения и поза износа живут в combat.ts, здесь только вызовы
+s.rep("import { postHitTick, flourishPose } from './combat';",
+      "import { postHitTick, flourishPose, dragPose, wearPose } from './combat';")
+
+s.rep("    if(this.flourishT>0)return flourishPose(this);",
+      """    if(this.dragBody)return dragPose(this);
+    if(this.flourishT>0)return flourishPose(this);""")
+
+s.rep("    let tp=this.targetPose();",
+      """    let tp=this.targetPose();
+    if(!this.dragBody)tp=wearPose(tp,this);""")
+
+# вес в руках: с телом боец идёт медленнее, изношенный — тоже
+s.rep("      this.vx+=(c.mx*215-this.vx)*Math.min(1,dt*2.5);",
+      """      const loadMul=(this.dragBody?.46:1)*(1-.32*clamp(1-this.hp/Math.max(1,this.maxHp),0,1));
+      this.vx+=(c.mx*215*loadMul-this.vx)*Math.min(1,dt*2.5);""")
+
+# хват: обе кисти решаются IK на голени трупа
+s.rep("    let R=computeRig(pose,this.x,this.gy,this.y+(this.hoverY||0),this.dir,false);",
+      """    let R=computeRig(pose,this.x,this.gy,this.y+(this.hoverY||0),this.dir,false);
+    if(this.dragBody&&this.dragBody.rig){
+      const B=this.dragBody.rig;
+      const near=Math.abs(B.aN.x-this.x)<=Math.abs(B.aF.x-this.x)?B.aN:B.aF;
+      const knee=near===B.aN?B.kN:B.kF,up=Math.sign(knee.x-near.x)||1;
+      aimArmWorld(R,'N',near.x,near.y-2);
+      aimArmWorld(R,'F',near.x+up*10,near.y-9);
+      R.cN=R.cF=0;
+    }""")
+
 s.L += ['', '/* ============================ EXPORTS ДЛЯ ИГРОВОГО СЛОЯ ============================ */',
         'export { Fighter, FX, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,',
         '  drawFighterBody, drawFighterFrontArm, drawFighterHead, drawFighterShadow,',
