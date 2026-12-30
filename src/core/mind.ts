@@ -2,25 +2,43 @@
 /*  Ситуационный слой ИИ.
  *
  *  Базовый автобой (AutoCombat в ядре) ведёт обычный обмен ударами. Этот
- *  модуль включается только в тех случаях, где обмен неуместен, и на пару
- *  кадров забирает управление: добить оглушённого, подсечь бегущего, выйти
- *  из клещей двух врагов, отступить и выманить, а когда врагов рядом нет —
- *  утереться, отдышаться, сплюнуть.
+ *  модуль включается там, где обмен недостаточен, и на несколько кадров
+ *  забирает управление:
  *
- *  Правила те же, что у базового ИИ: решение принимается не каждый кадр, а
- *  по событию, и живёт назначенное время. Поэтому боец не дёргается.
+ *    - серии в два-три удара с чередованием рук (левая-правая-левая);
+ *    - контратака по промаху и по сбитому блоку;
+ *    - подсечка по бегущему и по закрывшемуся сверху;
+ *    - добивание того, кто потерял равновесие;
+ *    - выход из клещей двух врагов и отступление-приманка;
+ *    - «человеческие» паузы, когда рядом никого нет.
+ *
+ *  Правило одно: решение принимается по событию и живёт назначенное время.
+ *  Ничего не пересчитывается каждый кадр — иначе боец начинает дёргаться.
  */
 import { Game } from './world';
 import { startFlourish } from './combat';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
+const DOWN = ['ragdoll', 'getup', 'spawn'];
+
+/*  Серии. Индексы — это ATK в ядре: 0 джеб (ближняя рука), 1 кросс (дальняя),
+ *  2 колено, 3 апперкот. Чередование рук и даёт читаемую «левая-правая». */
+const COMBOS = [
+  [0, 1, 0],
+  [1, 0, 1],
+  [0, 1, 2],
+  [1, 0, 3],
+  [0, 0, 1],
+];
 
 function fresh(f) {
   return (f.mind || (f.mind = {
-    sweepCD: rnd(.5, 1.6),      // после подсечки нужно снова встать в стойку
-    finishT: 0,                 // сколько ещё добиваю оглушённого
+    sweepCD: rnd(.5, 1.6),
+    combo: null, comboI: 0, comboGap: 0, comboCD: rnd(.6, 2),
+    counterCD: 0, finishT: 0,
     regroupT: 0, regroupDir: 0, regroupCD: 0,
     baitT: 0, baitCD: rnd(2, 5),
+    drag: null, dragGrab: false, dragT: 0, dragCD: rnd(4, 9), dragAcc: 0, dragDir: 1,
     flourishCD: rnd(4, 12),
   }));
 }
@@ -31,16 +49,90 @@ export function updateMind(f, dt, opp, all) {
   const c = f.ctrl;
   const st = f.state;
 
-  m.sweepCD -= dt; m.finishT -= dt; m.regroupT -= dt;
-  m.regroupCD -= dt; m.baitT -= dt; m.baitCD -= dt; m.flourishCD -= dt;
+  m.sweepCD -= dt; m.comboCD -= dt; m.counterCD -= dt; m.finishT -= dt;
+  m.regroupT -= dt; m.regroupCD -= dt; m.baitT -= dt; m.baitCD -= dt; m.flourishCD -= dt;
+  m.dragT -= dt; m.dragCD -= dt;
 
-  const idle = st === 'idle';
-  const movable = idle || st === 'run';
+  const movable = st === 'idle' || st === 'run';
+  // Серия продолжается и после удара: пока боец не сбит, план не бросаем.
+  if (m.combo && (st === 'ragdoll' || st === 'hit' || st === 'push_stagger' || st === 'stagger_fall')) {
+    m.combo = null; m.comboI = 0; m.comboCD = rnd(.8, 1.6);
+  }
+  if (m.combo && st === 'attack') return false;
   if (!movable) return false;
 
   const take = () => { c.mx = 0; c.punch = false; c.run = false; c.jump = false; c.hop = false; c.crouch = false; };
+  const live = opp && opp.hp > 0 && !DOWN.includes(opp.state);
+  const dx = opp ? opp.x - f.x : 0;
+  const dist = Math.abs(dx);
+  const toward = dx >= 0 ? 1 : -1;
 
-  // ---- 1. Клещи: враги с двух сторон. Рву линию, а не бьюсь в середине.
+  // ---- 1. Серия. Начатая серия доигрывается до конца: левая-правая-левая.
+  if (m.combo) {
+    if (!live) { m.combo = null; m.comboI = 0; m.comboCD = rnd(.6, 1.4); }
+    else {
+      take();
+      f.dir = toward;
+      m.comboGap -= dt;
+      if (m.comboGap > 0) {
+        if (dist > 110) c.mx = toward;
+        return true;
+      }
+      const next = m.combo[m.comboI];
+      if (next === undefined) {
+        m.combo = null; m.comboI = 0;
+        f.attackWait = rnd(.35, .7);
+        m.comboCD = rnd(1.1, 2.4);
+        return true;
+      }
+      if (dist > 148) {                 // цель отъехала — догоняем, а не машем в пустоту
+        c.mx = toward;
+        c.run = dist > 210;
+        return true;
+      }
+      c.atk = next;
+      c.punch = true;
+      m.comboI += 1;
+      m.comboGap = rnd(.04, .1);
+      f.attackWait = Math.max(f.attackWait, .16);
+      return true;
+    }
+  }
+
+  // ---- 2. Контратака: враг промахнулся или у него сбили блок.
+  if (!live && opp && m.counterCD <= 0) {
+    const open = opp.state === 'overextend' || opp.state === 'guard_recoil';
+    if (open && dist < 230) {
+      take();
+      f.dir = toward;
+      if (dist > 120) { c.mx = toward; c.run = dist > 170; return true; }
+      m.counterCD = rnd(1.2, 2.2);
+      m.combo = [0, 1, 3];              // в открытого входит длинная серия
+      m.comboI = 0; m.comboGap = 0;
+      return true;
+    }
+  }
+  if (opp && opp.state === 'guard_recoil' && m.counterCD <= 0 && dist < 150) {
+    take();
+    f.dir = toward;
+    c.atk = 2;                          // колено в корпус, пока руки вверху
+    c.punch = true;
+    m.counterCD = rnd(1.4, 2.4);
+    f.attackWait = Math.max(f.attackWait, .3);
+    return true;
+  }
+
+  // ---- 3. Начать серию вблизи.
+  if (live && m.comboCD <= 0 && dist < 152 && f.y < 6 && dist > 40 && Math.random() < dt * 2.6) {
+    take();
+    f.dir = toward;
+    m.combo = COMBOS[(Math.random() * COMBOS.length) | 0].slice();
+    m.comboI = 0;
+    m.comboGap = rnd(0, .06);
+    return true;
+  }
+
+  // ---- 4. Клещи: враги с двух сторон. Рву линию, а не бьюсь в середине.
   if (m.regroupT > 0) {
     take();
     c.noFace = true;
@@ -50,13 +142,12 @@ export function updateMind(f, dt, opp, all) {
     return true;
   }
   if (m.regroupCD <= 0) {
-    const foes = all.filter(e => e !== f && e.hp > 0 && !e.friends?.has?.(f.id) && Math.abs(e.x - f.x) < 300 &&
+    const foes = all.filter(e => e !== f && e.hp > 0 && Math.abs(e.x - f.x) < 300 &&
       Math.abs((e.gy || 0) - f.gy) < 80);
     if (foes.length >= 2) {
       const near = foes.reduce((a, b) => (Math.abs(a.x - f.x) <= Math.abs(b.x - f.x) ? a : b));
       const left = foes.some(e => e.x < f.x - 70), right = foes.some(e => e.x > f.x + 70);
       if (left && right) {
-        // Ухожу в сторону, где больше места, сохраняя лицо к ближнему.
         const dir = f.x > Game.W / 2 ? -1 : 1;
         const room = dir > 0 ? f.maxX - f.x : f.x - f.minX;
         if (room > 90) {
@@ -69,34 +160,29 @@ export function updateMind(f, dt, opp, all) {
     }
   }
 
-  // ---- 2. Добивание: противник «плывёт» — это бесплатный удар.
-  if (opp && opp.state === 'dizzy' && opp.hp > 0) {
-    const dx = opp.x - f.x, dist = Math.abs(dx), toward = dx >= 0 ? 1 : -1;
-    if (dist < 330) {
+  // ---- 5. Добивание: враг потерял равновесие — это бесплатный удар.
+  if (opp && opp.hp > 0 && ['push_stagger', 'stagger_fall', 'overextend'].includes(opp.state)) {
+    if (dist < 330 && m.finishT <= 0) m.finishT = rnd(.5, .9);
+    if (m.finishT > 0 && dist < 240) {
       take();
       f.dir = toward;
-      if (dist > 108) {
-        c.mx = toward;
-        c.run = dist > 190;
-        return true;
-      }
+      if (dist > 110) { c.mx = toward; c.run = dist > 180; return true; }
       if (f.attackWait > 0) { c.mx = dist < 60 ? -toward : 0; return true; }
-      // Апперкот отправляет в полёт: по оглушённому это читается как казнь.
-      c.atk = 3;
-      c.punch = true;
-      f.attackWait = rnd(.55, .8);
+      m.finishT = 0;
+      m.combo = [3, 0, 1];              // апперкот в потерявшего равновесие
+      m.comboI = 0; m.comboGap = 0;
       return true;
     }
   }
 
-  // ---- 3. Подсечка: по бегущему на меня и по тому, кто закрылся сверху.
-  if (opp && Math.abs(opp.x - f.x) < 190 && Math.abs((opp.gy || f.gy) - f.gy) < 70 && f.y < 8) {
-    const dx = opp.x - f.x, dist = Math.abs(dx), toward = dx >= 0 ? 1 : -1;
+  // ---- 6. Подсечка: по бегущему на меня и по тому, кто закрылся сверху.
+  if (opp && dist < 190 && Math.abs((opp.gy || f.gy) - f.gy) < 70 && f.y < 8) {
     const charging = (opp.state === 'run' || opp.state === 'dash' || opp.dive) &&
       (f.x - opp.x) * (opp.dir || toward) > -20;
     const guarding = opp.state === 'guard' && dist < 132;
     const crouched = opp.state === 'duck' && dist < 150;
-    if (m.sweepCD <= 0 && (charging || guarding || crouched)) {
+    const impulsive = dist < 128 && Math.random() < dt * 1.1;
+    if (m.sweepCD <= 0 && (charging || guarding || crouched || impulsive)) {
       take();
       f.dir = toward;
       if (dist > 126) { c.mx = toward; return true; }
@@ -108,10 +194,9 @@ export function updateMind(f, dt, opp, all) {
     }
   }
 
-  // ---- 4. Приманка: на низком здоровье отступаю, чтобы враг бросился.
+  // ---- 7. Приманка: на низком здоровье отступаю, чтобы враг бросился.
   if (m.baitT > 0) {
     take();
-    const dx = opp ? opp.x - f.x : 0;
     const away = dx >= 0 ? -1 : 1;
     const room = away > 0 ? f.maxX - f.x : f.x - f.minX;
     c.noFace = true;
@@ -119,16 +204,79 @@ export function updateMind(f, dt, opp, all) {
     c.mx = room > 70 ? away : 0;
     return true;
   }
-  if (opp && f.hp < f.maxHp * .4 && m.baitCD <= 0 && opp.state !== 'ragdoll' && m.sweepCD <= 0) {
-    const dist = Math.abs(opp.x - f.x);
-    if (dist > 140 && dist < 300) {
-      m.baitT = rnd(.6, 1); m.baitCD = rnd(3, 6);
-      return true;
-    }
+  if (live && f.hp < f.maxHp * .4 && m.baitCD <= 0 && m.sweepCD <= 0) {
+    if (dist > 140 && dist < 300) { m.baitT = rnd(.6, 1); m.baitCD = rnd(3, 6); return true; }
     m.baitCD = rnd(1, 2);
   }
 
-  // ---- 5. Когда рядом никого нет — человеческие паузы.
+  // ---- 8. Труп. Победитель берёт тело за ногу и оттаскивает его в сторону,
+  //      оставляя на полу мазок. Только когда рядом нет живых врагов.
+  if (m.drag) {
+    const body = m.drag;
+    const ok = all.includes(body) && body.hp <= 0 && body.rag;
+    const threatNear = opp && opp.hp > 0 && dist < 250;
+    if (!ok || m.dragT <= 0 || threatNear) {
+      if (ok) body.draggedBy = null;
+      m.drag = null; m.dragGrab = false; m.dragT = 0; m.dragCD = rnd(6, 13);
+    } else {
+      take();
+      const bx = body.rag.p.pel.x;
+      if (!m.dragGrab) {
+        // подойти к телу и взяться за ногу
+        f.dir = bx >= f.x ? 1 : -1;
+        if (Math.abs(bx - f.x) > 30) {
+          c.mx = f.dir; c.run = Math.abs(bx - f.x) > 120;
+          return true;
+        }
+        m.dragGrab = true;
+        m.dragDir = (f.maxX - f.x) > (f.x - f.minX) ? 1 : -1;
+      }
+      // Тянем спиной вперёд, лицом к телу: рука сзади, тело ползёт следом.
+      const face = -m.dragDir;
+      f.dir = face;
+      c.noFace = true;
+      const room = m.dragDir > 0 ? f.maxX - f.x : f.x - f.minX;
+      c.mx = room > 26 ? m.dragDir : 0;
+      const target = f.x + face * 30;
+      const bx2 = body.rag.p.pel.x;
+      const pull = Math.max(-7, Math.min(7, target - bx2));
+      if (Math.abs(pull) > .2) {
+        for (const k in body.rag.p) {
+          const pt = body.rag.p[k]; pt.x += pull; pt.px += pull;
+        }
+      }
+      m.dragAcc -= dt;
+      if (m.dragAcc <= 0 && Math.abs(pull) > 1.1) {
+        m.dragAcc = .1;
+        const bf = Game.fx && Game.fx.bloodField;
+        if (bf) {
+          const gy = body.gy;
+          // мазок идёт от плеча, голова оставляет отдельные капли
+          bf.add(bx2 + rnd(-6, 6), gy + rnd(-2, 0), 'drip', 1, false, gy, -m.dragDir * 50);
+          if (Math.random() < .55) {
+            const hp = body.rag.p.head;
+            bf.add(hp.x + rnd(-8, 8), gy + rnd(-2, 2), 'drip', 1, false, gy, -m.dragDir * 40);
+          }
+        }
+      }
+      return true;
+    }
+  }
+  if (!live && m.dragCD <= 0 && f.y < 4) {
+    const threat = all.some(e => e !== f && e.hp > 0 && Math.abs(e.x - f.x) < 330);
+    if (!threat) {
+      const body = all.find(e => e !== f && e.hp <= 0 && e.rag && e.rag.frozen &&
+        !e.draggedBy && Math.abs(e.x - f.x) < 300);
+      if (body) {
+        m.drag = body; body.draggedBy = f; m.dragGrab = false;
+        m.dragT = rnd(2.4, 4.4); m.dragAcc = 0;
+        return true;
+      }
+    }
+    m.dragCD = rnd(2, 4);
+  }
+
+  // ---- 8. Когда рядом никого нет — человеческие паузы.
   if (m.flourishCD <= 0) {
     m.flourishCD = rnd(9, 18);
     const threat = all.some(e => e !== f && e.hp > 0 && Math.abs(e.x - f.x) < 380);

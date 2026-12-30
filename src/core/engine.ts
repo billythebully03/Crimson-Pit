@@ -21,7 +21,7 @@ import { TIE_N, TIE_SEG, CAPE_N, CAPE_SEG } from './PibsPhy6/ClothPhysic';
 import { RK } from './PibsPhy6/BodyPhysic';
 import { laserCutGeometry, splitArticulated, updateArticulated } from './severed';
 import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
-import { postHitTick, dizzyState, dizzyPose, flourishPose, COMBAT_TUNING } from './combat';
+import { postHitTick, flourishPose } from './combat';
 import { createBrain, roomFor } from './brains';
 import { Game } from './world';
 
@@ -2934,7 +2934,7 @@ class Fighter{
     const wasStaggering=this.state==='push_stagger'||this.state==='stagger_fall';
     this.lampPullTarget=null;this.shoveTarget=null;this.duckTarget=null;this.rollTarget=null;this.bodyJump=false;
     this.breakChoke();this.breakAssist();this.boxing=false;
-    this.hp=Math.max(0,this.hp-a.dmg*(this.state==='dizzy'?COMBAT_TUNING.dazeDamageMul:1));
+    this.hp=Math.max(0,this.hp-a.dmg);
     const impact=point&&typeof point.x==='number'?point:null;
     const px=impact?impact.x:this.x-att.dir*10;
     const py=impact?impact.y:this.gy-this.y-(a.zone==='head'?166:a.zone==='torso'?122:38);
@@ -2969,13 +2969,9 @@ class Fighter{
     else if(a.launch||wasAirborne){this.toRagdoll(att.dir*(a.lvx||200),a.lvy||420);}
     else{
       this.state='hit';this.st=0;this.stunT=a.stun;this.hitZone=a.zone==='head'?'head':'body';this.vx=att.dir*a.kb;this.invT=0;
+      // Кто ударил — запоминаем: пригодится и для контратаки, и для мести.
+      this.lastAttacker=att;this.revengeOn=att;this.revengeT=3.2;
       if(a.pull)this.x=clamp(att.x+att.dir*a.pull,this.minX,this.maxX);
-      this.lastAttacker=att;
-      if(!a.dazeSuppress){
-        this.hitStreak=(this.hitStreak||0)+1;this.hitStreakT=COMBAT_TUNING.dazeWindow;
-        if(a.zone==='head'&&a.pw>=.9&&Math.random()<COMBAT_TUNING.heavyHeadDaze)
-          this.dazeQueued=Math.max(this.dazeQueued||0,rnd(COMBAT_TUNING.dazeMin,COMBAT_TUNING.dazeMax));
-      }
     }
   }
   toRagdoll(vx,vy,gentle=false){
@@ -3167,7 +3163,6 @@ class Fighter{
       this.buildRig(0);this.toRagdoll(this.vx,this.vy);
     }
     switch(this.state){
-     case 'dizzy':{dizzyState(this,dt);break;}
      case 'spawn':{
       this.spT-=dt;
       if(this.sp===0){if(this.spT<=0){this.sp=1;this.visible=true;this.y=this.spawnY;this.vy=0;Snd.spawn();}}
@@ -3707,7 +3702,6 @@ class Fighter{
   }
   targetPose(){
     const s=this.state,t=this.t,isHL=this.skin==='homelander';
-    if(s==='dizzy')return dizzyPose(this);
     if(this.flourishT>0)return flourishPose(this);
     switch(s){
      case 'spawn':{

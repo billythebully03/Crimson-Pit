@@ -87,7 +87,7 @@ export class BloodField {
     const cx = Math.round(clamp(x, 0, this.width) / Q);
     // Side view: every drop lands on the ground line itself, so the pool is a
     // flat sliver on the floor in profile — not a patch with fake depth.
-    const cy = Math.round(clamp(y, floor - 40, floor + 1) / Q);
+    const cy = Math.round(clamp(y, floor - 40, floor + 9) / Q);
     // Быстрая капля не оставляет круглую кляксу: она вытягивается мазком
     // вдоль своего полёта, как будто впитывается в пол на лету.
     const speed = Math.abs(vx || 0);
@@ -142,14 +142,14 @@ export class BloodField {
     let localMass = 0;
     if (amount) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++)
       localMass += (this.sources.get(key(bx + dx, by + dy)) || 0) * (dx ? .5 : 1) * (dy ? .6 : 1);
-    if (amount && group.drops >= 2 && localMass >= 1.5) {
+    if (amount && group.drops >= 2 && localMass >= 2.2) {
       // Liquid spreads sideways and piles up *upwards* from the floor line:
       // in profile a pool is a mound on the ground, never a patch with depth.
       const root = Math.sqrt(localMass);
-      const rx = Math.min(11, Math.max(2, Math.round(1 + root * 1.05)));
+      const rx = Math.min(8, Math.max(2, Math.round(1 + root * .95)));
       const ry = Math.min(5, Math.max(1, Math.floor(.45 + root * .6)));
       const phase = Math.floor(this.random() * 10000);
-      for (let dy = -ry; dy <= 0; dy += 1) {
+      for (let dy = -ry; dy <= Math.min(2, ry); dy += 1) {
         const taper = Math.sqrt(Math.max(0, 1 - (dy / (ry + .65)) ** 2));
         const wiggle = (((Math.imul(dy + 19, 1103515245) + phase) >>> 8) % 3) - 1;
         const extent = Math.max(1, Math.round(rx * taper) + wiggle);
@@ -269,11 +269,16 @@ export class BloodField {
     for (const venous of [false, true]) {
       const groups = [...this.groups].filter(group => dark(group) === venous);
       if (!groups.length) continue;
-      // тело пятна
-      g.fillStyle = venous ? '#26060c' : '#3f0710'; g.beginPath();
-      for (const group of groups) for (const k of group.cells)
-        g.rect(column(k) * Q, row(k) * Q, Q, Q);
-      g.fill();
+      // тело пятна: на поверхности один тон, ниже линии пола — темнее,
+      // потому что кровь ушла в материал плиты
+      for (const group of groups) for (const k of group.cells) {
+        const x = column(k), y = row(k);
+        const depth = Math.max(0, Math.min(3, Math.floor((y * Q - this.ground) / Q)));
+        g.fillStyle = venous
+          ? ['#26060c', '#1f050a', '#170408', '#100306'][depth]
+          : ['#3f0710', '#330610', '#27050c', '#1b0409'][depth];
+        g.fillRect(x * Q, y * Q, Q, Q);
+      }
       // внутренность на полтона светлее — плоская, без градиента
       g.fillStyle = venous ? '#310810' : '#4e0913'; g.beginPath();
       for (const group of groups) for (const k of group.cells) if (this.isInterior(k))
@@ -303,5 +308,16 @@ export class BloodField {
       }
       g.fill();
     }
+    // Порог фактуры: в теле пятна прорезаны отдельные пиксели, сквозь них
+    // видно зерно плиты. Именно это и читается как «кровь впиталась».
+    g.globalCompositeOperation = 'destination-out';
+    g.fillStyle = 'rgba(0,0,0,0.85)';
+    for (const group of this.groups) for (const k of group.cells) {
+      const x = column(k), y = row(k);
+      const h = ((Math.imul(x + 5, 2654435761) ^ Math.imul(y + 11, 40503)) >>> 0);
+      if (h % 3) continue;
+      g.fillRect(x * Q + (h % Q), y * Q + ((h >> 3) % Q), 1, 1);
+    }
+    g.globalCompositeOperation = 'source-over';
   }
 }

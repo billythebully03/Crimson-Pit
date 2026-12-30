@@ -25,13 +25,30 @@ export function drawArena(ctx, W, H, ground = ARENA_GROUND) {
   ctx.fillStyle = shade;
   ctx.fillRect(0, ground - 120, W, 120);
 
-  // пол: чёрный, в профиль, с тонкой светлой кромкой сверху
-  ctx.fillStyle = '#0a0a0b';
+  // пол: чёрная плита в профиль, с тонкой светлой кромкой сверху
+  ctx.fillStyle = '#0c0c0f';
   ctx.fillRect(0, ground, W, H - ground);
   ctx.fillStyle = 'rgba(255,255,255,0.10)';
   ctx.fillRect(0, ground, W, 1);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, ground + 1, W, 2);
+  // Зерно плиты: без него поверхность не читается и любая кровь на ней
+  // выглядит наклейкой. Блоки 6 px, яркость от хеша — текстура не мыльная.
+  for (let y = ground + 2; y < H; y += 6) {
+    for (let x = 0; x < W; x += 6) {
+      const h = (Math.imul(x + 13, 2654435761) ^ Math.imul(y + 7, 40503)) >>> 0;
+      if (h % 5 === 0) continue;
+      ctx.fillStyle = `rgba(255,255,255,${(0.006 + (h % 9) * 0.0045).toFixed(3)})`;
+      ctx.fillRect(x, y, 6, 6);
+    }
+  }
+  // редкие тёмные вкрапления — как раковины в бетоне
+  for (let y = ground + 8; y < H; y += 18) {
+    for (let x = (y % 36); x < W; x += 42) {
+      ctx.fillStyle = 'rgba(0,0,0,0.20)';
+      ctx.fillRect(x + 6, y, 6, 6);
+    }
+  }
   // редкая штриховка внутри плиты, чтобы низ не выглядел пустым
   for (let y = ground + 12; y < H; y += 14) {
     ctx.fillStyle = y % 28 === ground % 28 ? 'rgba(255,255,255,0.022)' : 'rgba(0,0,0,0.22)';

@@ -6,14 +6,13 @@
  *  ни предметов, ни социального слоя, ни способностей.
  */
 import {
-  Fighter, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,
+  Fighter, areAllies, canSeeFighter, clearPixelLayer,
   drawFighterBody, drawFighterFrontArm, drawFighterHead, drawFighterShadow,
   fighterStillFalling, FX, newWounds, bodyHit, injure,
 } from './engine';
 import { Game } from './world';
 import { drawArena, ARENA_EDGE, ARENA_GROUND } from './arena';
 import { SKIN_META, SKINS } from './characters';
-import { WallBlood } from './wallblood';
 import { updateMind } from './mind';
 import { CHARACTER_STATS } from './PibsPhy6/WeightPhysic';
 import { drawWheelchairBack, drawWheelchairFront } from './wheelchair';
@@ -55,7 +54,6 @@ Object.assign(Game, {
     this.shake = 0; this.shakeSources = []; this.hs = 0; this.ts = 1; this.tsT = 0;
     this.dust = [];
     this.fx = new FX();
-    this.wall = new WallBlood((Math.random() * 1e9) | 0);
     this.fx.floorY = this.gy;
     // луч лазера проверяет тела тем же тестом, что и старый eye-laser
     this.bodyHit = bodyHit;
@@ -163,7 +161,6 @@ Object.assign(Game, {
     // Боевого союза вне семьи нет: друзья пустые, врагами считаются все.
     f.friends = new Set();
     f.maxHp = CHARACTER_STATS[skin]?.hp ?? 100;
-    f.hitStreak = 0; f.hitStreakT = 0; f.dazeQueued = 0; f.dazeDur = 0;
     f.spawn(.05);
     this.fighters.push(f);
     const dead = this.fighters.filter(g => g.hp <= 0);
@@ -187,7 +184,6 @@ Object.assign(Game, {
 
   clear() {
     for (const f of [...this.fighters]) this.removeFighter(f);
-    this.wall.clear();
     this.fighters = [];
     this.fx.clearBlood();
     for (const key of ['sm', 'sp', 'gibs', 'fl', 'rg', 'marks']) this.fx[key] = [];
@@ -293,7 +289,6 @@ Object.assign(Game, {
     if (drops) this.fx.blood(x, y, att.dir, drops * 2, .55 + pw * .4, vic.gy);
     if (cut && Math.random() < .5) this.fx.drip(vic.rig ? vic.rig.head.x : x, vic.rig ? vic.rig.head.y + 6 : y, vic.gy, false, vic.vx || 0);
     // Артериальный залп — только на тяжёлом ударе или запуске в полёт.
-    if ((a.launch || pw >= .95) && Math.random() < .6) this.wall.spray(x, y, att.dir, pw, vic.gy);
     this.shakeAt(1 + pw * 3, x, y);
     this.hs = .035 + pw * .045;
   },
@@ -309,7 +304,6 @@ Object.assign(Game, {
       v.rag.t = 0; v.rag.settle = 0;
       if (!a.noBlood) {
         this.fx.blood(v.x, v.gy - 22, att.dir, 10, .5, v.gy);
-        this.wall.spray(v.x, v.gy - 40, att.dir, .6, v.gy);
       }
     } else {
       if (delayed) v.startStagger();
@@ -318,7 +312,6 @@ Object.assign(Game, {
       if (v.rag && a.launch !== false) v.rag.launch(att.dir * (a.lvx || 320) * 1.15, (a.lvy || 520) * .9);
       if (!a.noBlood) {
         this.fx.blood(v.x, v.gy - v.y - 125, att.dir, 16, .72, v.gy);
-        this.wall.spray(v.x, v.gy - v.y - 130, att.dir, 1, v.gy);
       }
     }
     const impact = v.rig?.pel || { x: v.x, y: v.gy - v.y - 85 };
@@ -334,7 +327,9 @@ Object.assign(Game, {
       const downPenalty = (o.state === 'ragdoll' || o.state === 'getup' || o.state === 'spawn') ? 460 : 0;
       const threatening = vertical < 120 && dist < 240 && (f.x - o.x) * o.dir > 0 &&
         (o.state === 'attack' || o.dive || o.state === 'run');
-      const score = dist + Math.min(600, vertical * .6) + downPenalty - (threatening ? 75 : 0);
+      // Обидчика помнят: к нему идут охотнее, чем к случайному соседу.
+      const grudge = o === f.revengeOn ? 140 : 0;
+      const score = dist + Math.min(600, vertical * .6) + downPenalty - (threatening ? 75 : 0) - grudge;
       if (score < bestScore) { bestScore = score; best = o; }
     }
     return best;
@@ -358,10 +353,7 @@ Object.assign(Game, {
         opp = this.findBestOpponent(f);
         const visible = this.fighters.filter(o => o === f ||
           (!areAllies(f, o) && (!f.onBridge || canSeeFighter(f, o))));
-        if (f.state === 'dizzy') {
-          const c = f.ctrl;
-          c.mx = 0; c.punch = false; c.run = false; c.jump = false; c.hop = false; c.crouch = false;
-        } else if (!updateMind(f, dt, opp, visible)) {
+        if (!updateMind(f, dt, opp, visible)) {
           f.autopilot.update(dt, f, opp, visible);
         }
       } else {
@@ -405,7 +397,6 @@ Object.assign(Game, {
     for (const f of separated) f.buildRig(0);
 
     this.fx.update(dt);
-    this.wall.update(dt);
     this.updateDust(dt);
     this.updateShake(0);
   },
@@ -427,8 +418,6 @@ Object.assign(Game, {
 
     // статичная карта
     ctx.drawImage(this.bg, 0, 0, W, H);
-    // брызги на стене: лежат между стеной и полом
-    this.wall.draw(ctx, W, H);
 
     // кровь на полу и лужи
     const blood = this.fx.bloodField;
@@ -496,9 +485,6 @@ Object.assign(Game, {
 
     // эффекты, кровь в воздухе, звёздочки после нокдауна
     clearPixelLayer(this.fxLayer);
-    for (const f of this.fighters) {
-      if (f.dizzyAlpha > .02) drawDizzyStars(this.fxLayer.ctx, f);
-    }
     this.fx.draw(this.fxLayer.ctx);
     ctx.drawImage(this.fxLayer.canvas, 0, 0, W, H);
 

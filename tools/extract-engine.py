@@ -269,7 +269,7 @@ s.rep("this.attackWait-=dt;this.hopCD-=dt;this.farCD-=dt;this.laserCD-=dt;",
 # ------------------------------------------------------------------ 15. темп боя и класс летунов
 s.rep("""import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';""",
 """import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
-import { postHitTick, dizzyState, dizzyPose, flourishPose, COMBAT_TUNING } from './combat';""")
+import { postHitTick, flourishPose } from './combat';""")
 
 # тик темпа/полёта до машины состояний
 s.rep("""    this.t+=dt;this.st+=dt;const c=this.ctrl;""",
@@ -280,14 +280,12 @@ s.rep("""    this.t+=dt;this.st+=dt;const c=this.ctrl;""",
 s.rep("""    switch(this.state){
      case 'spawn':{""",
 """    switch(this.state){
-     case 'dizzy':{dizzyState(this,dt);break;}
      case 'spawn':{""")
 
 # позы: оглушение и «человеческие» микро-действия важнее обычной позы состояния
 s.rep("""    const s=this.state,t=this.t,isHL=this.skin==='homelander';
     switch(s){""",
 """    const s=this.state,t=this.t,isHL=this.skin==='homelander';
-    if(s==='dizzy')return dizzyPose(this);
     if(this.flourishT>0)return flourishPose(this);
     switch(s){""")
 
@@ -336,8 +334,7 @@ s.rep("const height = f.skin === 'tubtrooper' ? 49 : 44;",
       "const height = f.skin === 'tubtrooper' ? 54 : 48;")
 
 # оглушённого бьют больнее
-s.rep("this.hp=Math.max(0,this.hp-a.dmg);",
-      "this.hp=Math.max(0,this.hp-a.dmg*(this.state==='dizzy'?COMBAT_TUNING.dazeDamageMul:1));")
+# урон без множителей: состояния «плывёт» больше нет
 
 # серия попаданий и тяжёлый удар в голову
 s.rep("""    else{
@@ -346,13 +343,9 @@ s.rep("""    else{
     }""",
 """    else{
       this.state='hit';this.st=0;this.stunT=a.stun;this.hitZone=a.zone==='head'?'head':'body';this.vx=att.dir*a.kb;this.invT=0;
+      // Кто ударил — запоминаем: пригодится и для контратаки, и для мести.
+      this.lastAttacker=att;this.revengeOn=att;this.revengeT=3.2;
       if(a.pull)this.x=clamp(att.x+att.dir*a.pull,this.minX,this.maxX);
-      this.lastAttacker=att;
-      if(!a.dazeSuppress){
-        this.hitStreak=(this.hitStreak||0)+1;this.hitStreakT=COMBAT_TUNING.dazeWindow;
-        if(a.zone==='head'&&a.pw>=.9&&Math.random()<COMBAT_TUNING.heavyHeadDaze)
-          this.dazeQueued=Math.max(this.dazeQueued||0,rnd(COMBAT_TUNING.dazeMin,COMBAT_TUNING.dazeMax));
-      }
     }""")
 
 # баланс ударов: слабее урон, длиннее оглушение — обмен читается
