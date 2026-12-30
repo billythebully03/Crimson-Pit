@@ -77,7 +77,13 @@ export function updateMind(f, dt, opp, all) {
    *  середины удара и из нокдауна не выходят: там уже поздно. */
   const drop = sofaOverhead(f);
   if (drop) {
-    if (f.sofaT === undefined || f.sofaT === null) f.sofaT = Game.time + rnd(.10, .30);
+    /*  Замечают не все. Диван падает с неба — половина бойцов просто не
+     *  успевает сообразить, что происходит, и остаётся на месте. Без этого
+     *  рефлекс работает как читерский автододж, и способность никогда не
+     *  попадает. */
+    if (f.sofaT === undefined || f.sofaT === null) {
+      f.sofaT = Math.random() < .55 ? Game.time + rnd(.10, .26) : Infinity;
+    }
     if (Game.time >= f.sofaT && (st === 'idle' || st === 'run' || st === 'guard')) {
       const away = f.x < drop.cx ? -1 : 1;
       c.mx = away; c.run = true; c.punch = false; c.jump = false;
