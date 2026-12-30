@@ -25,20 +25,23 @@ export function drawArena(ctx, W, H, ground = ARENA_GROUND) {
   ctx.fillStyle = shade;
   ctx.fillRect(0, ground - 120, W, 120);
 
-  // пол: чёрная плита в профиль, с тонкой светлой кромкой сверху
+  drawFloorBase(ctx, W, H, ground);
+  ctx.restore();
+}
+
+/*  Плита пола: тон и кромка. Зерно и кровь ложатся уже в неё. */
+export function drawFloorBase(ctx, W, H, ground) {
   ctx.fillStyle = '#0c0c0f';
   ctx.fillRect(0, ground, W, H - ground);
   ctx.fillStyle = 'rgba(255,255,255,0.10)';
   ctx.fillRect(0, ground, W, 1);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, ground + 1, W, 2);
-  ctx.restore();
 }
 
-/*  Зерно плиты. Рисуется не в статичную карту, а каждый кадр ПОВЕРХ крови:
- *  тогда и пол, и лужа получают одну и ту же текстуру, и кровь читается
- *  впечатанной в материал, а не наклеенной на него. Собирается один раз в
- *  буфер (см. makeFloorTexture), в кадре остаётся один drawImage. */
+/*  Зерно плиты. Ложится в тот же буфер материала пола, что и кровь, поэтому
+ *  лужа и бетон получают одну и ту же текстуру, а кровь читается впечатанной
+ *  в материал, а не наклеенной на него. В кадре остаётся один drawImage. */
 export function drawFloorTexture(ctx, W, H, ground) {
   for (let y = ground + 2; y < H; y += 6) {
     for (let x = 0; x < W; x += 6) {

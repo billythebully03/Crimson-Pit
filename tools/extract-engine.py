@@ -454,6 +454,28 @@ s.rep("""          if(vy>2.4&&this.imp<=0)this.impact(p,vy);""",
           const vyb=this.p.pel.y-this.p.pel.py;
           if(vyb>4.2&&Game.ragBounce)Game.ragBounce(f,vyb,p);""")
 
+# ------------------------------------------------------------------ 19. клинч
+# Поза и кисти сцепленных бойцов живут в src/core/clinch.ts: ядро спрашивает
+# у игрового слоя позу и точки хвата, а IK делает само.
+s.rep("""import { postHitTick, flourishPose, dragPose, wearPose, legDynamics } from './combat';""",
+      """import { postHitTick, flourishPose, dragPose, wearPose, legDynamics } from './combat';
+import { clinchPose, clinchAim } from './clinch';""")
+
+s.rep("""    if(this.dragBody)return dragPose(this);""",
+      """    if(Game.clinch){const cp=clinchPose(this);if(cp)return cp;}
+    if(this.dragBody)return dragPose(this);""")
+
+s.rep("""    if(this.tossGrip>0&&this.tossTarget&&this.tossTarget.rig){""",
+      """    if(Game.clinch){
+      const g=clinchAim(this,R);
+      if(g){
+        aimArmWorld(R,'N',g.N.x,g.N.y,g.N.up,g.N.bend);
+        aimArmWorld(R,'F',g.F.x,g.F.y,g.F.up,g.F.bend);
+        R.cN=0;R.cF=1;   // хват раскрытой кистью, вторая рука сжата в защите
+      }
+    }
+    if(this.tossGrip>0&&this.tossTarget&&this.tossTarget.rig){""")
+
 s.L += ['', '/* ============================ EXPORTS ДЛЯ ИГРОВОГО СЛОЯ ============================ */',
         'export { Fighter, FX, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,',
         '  drawFighterBody, drawFighterFrontArm, drawFighterHead, drawFighterShadow,',

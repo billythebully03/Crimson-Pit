@@ -11,9 +11,10 @@ import {
   fighterStillFalling, FX, newWounds, bodyHit, injure,
 } from './engine';
 import { Game } from './world';
-import { drawArena, drawFloorTexture, ARENA_EDGE, ARENA_GROUND } from './arena';
+import { drawArena, drawFloorBase, drawFloorTexture, ARENA_EDGE, ARENA_GROUND } from './arena';
 import { SKIN_META, SKINS } from './characters';
 import { updateMind } from './mind';
+import { clinchTick } from './clinch';
 import { CHARACTER_STATS } from './PibsPhy6/WeightPhysic';
 import { drawWheelchairBack, drawWheelchairFront } from './wheelchair';
 
@@ -106,9 +107,7 @@ Object.assign(Game, {
     const bg = this.bg.getContext('2d');
     bg.setTransform(bodyScale, 0, 0, bodyScale, 0, 0);
     drawArena(bg, this.W, this.H, this.gy);
-    // текстура пола живёт отдельным слоем и рисуется ПОВЕРХ крови
-    this.floorTex = makeLayer(this.W, this.H, bodyScale);
-    drawFloorTexture(this.floorTex.ctx, this.W, this.H, this.gy);
+    this.buildFloorMaterial();
 
     const keep = this.dc && this.dc.width > 0 ? this.dc : null;
     const old = document.createElement('canvas');
@@ -132,6 +131,42 @@ Object.assign(Game, {
     if (keep) { this.dctx.drawImage(old, 0, 0, this.dc.width, this.dc.height); }
     this.dctx.setTransform(bodyScale, 0, 0, bodyScale, 0, 0);
     if (this.fx) this.fx.decal = this.dctx;
+  },
+
+  /*  Материал пола. Кровь не рисуется поверх карты: она вписывается прямо
+   *  в пиксели плиты, по тем же координатам, что и зерно. Один буфер, одна
+   *  текстура — лужа и пол физически одни и те же пиксели. */
+  buildFloorMaterial() {
+    // линия пола выровнена по пикселю: кромка плиты и кровь садятся в один
+    // и тот же ряд, иначе между ними остаётся светлая щель
+    const gy = Math.round(this.gy);
+    const top = this.floorTop = Math.max(0, gy - 12);
+    const h = Math.max(1, this.H - top);
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(this.W);
+    cv.height = Math.round(h);
+    const g = cv.getContext('2d');
+    g.imageSmoothingEnabled = false;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.translate(0, -top);
+    drawFloorBase(g, this.W, this.H, gy);
+    drawFloorTexture(g, this.W, this.H, gy);
+    this.floorMat = cv;
+    this.floorCtx = g;
+    this.floorBase = g.getImageData(0, 0, cv.width, cv.height);
+    this.bloodVersion = -1;
+  },
+
+  rebuildFloorIfNeeded() {
+    const blood = this.fx && this.fx.bloodField;
+    if (!blood || !this.floorMat) return;
+    if (this.bloodVersion === blood.version) return;
+    const base = this.floorBase;
+    const img = this.floorCtx.createImageData(base.width, base.height);
+    img.data.set(base.data);
+    blood.paintPixels(img.data, img.width, 0, this.floorTop);
+    this.floorCtx.putImageData(img, 0, 0);
+    this.bloodVersion = blood.version;
   },
 
   // ------------------------------------------------------------------ спавн
@@ -231,86 +266,10 @@ Object.assign(Game, {
     if (this.dust.length > 260) this.dust.splice(0, this.dust.length - 260);
   },
 
-  /*  Вспышка удара. Пиксельная звезда в точке попадания: четыре-восемь
-   *  коротких лучей, белое ядро на первых кадрах. Даёт попаданию «щелчок»,
-   *  не трогая камеру. */
-  bursts: [],
-
-  burst(x, y, pw = .6) {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    this.bursts.push({ x, y, t: 0, dur: .1 + clamp(pw, .3, 1.2) * .06,
-      pw: clamp(pw, .3, 1.2), seed: Math.random() * 6.283 });
-    if (this.bursts.length > 48) this.bursts.shift();
-  },
-
-  burstTick(dt) {
-    if (!this.bursts.length) return;
-    for (const b of this.bursts) b.t += dt;
-    this.bursts = this.bursts.filter(b => b.t < b.dur);
-  },
-
-  drawBursts(ctx) {
-    if (!this.bursts.length) return;
-    const w = 3;
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
-    for (const b of this.bursts) {
-      const k = clamp(b.t / b.dur, 0, 1);
-      const e = 1 - (1 - k) * (1 - k);
-      const len = (4 + 11 * b.pw) * e + 3;
-      const arms = 4 + Math.round(b.pw * 4);
-      for (let i = 0; i < arms; i += 1) {
-        const a = b.seed + (i / arms) * Math.PI * 2;
-        const short = i % 2 ? .55 : 1;
-        const px = b.x + Math.cos(a) * len * short;
-        const py = b.y + Math.sin(a) * len * short;
-        ctx.globalAlpha = (1 - k) * .95;
-        ctx.fillStyle = i % 3 ? '#fff6d8' : '#ffd7a0';
-        ctx.fillRect(Math.round(px / w) * w, Math.round(py / w) * w, w, w);
-      }
-      if (k < .5) {
-        ctx.globalAlpha = .95 - k * 1.9;
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(Math.round(b.x / w) * w - w, Math.round(b.y / w) * w - w, w * 3, w * 3);
-      }
-    }
-    ctx.restore();
-  },
-
-  /*  Штрихи скорости. Пока удар активен, за кистью тянутся короткие
-   *  пиксельные чёрточки: попадание получает направление и «щелчок», даже
-   *  если кадр остановлен на вспышке. */
-  drawStreaks(ctx) {
-    const w = 3;
-    ctx.save();
-    ctx.imageSmoothingEnabled = false;
-    for (const f of this.fighters) {
-      const R = f.rig, a = f.atk;
-      if (!R || !a || f.state !== 'attack' || f.st < a.hs - .05 || f.st > a.he + .07) continue;
-      const hand = a.fist === 'F' ? R.wF : a.fist === 'N' ? R.wN : null;
-      if (!hand) continue;
-      const k = 1 - clamp((f.st - a.hs) / Math.max(.01, a.he - a.hs + .07), 0, 1);
-      const pw = a.pw || .5;
-      // черточки идут в воздухе над и под рукой, а не поверх рукава
-      for (let i = 0; i < 3; i += 1) {
-        const len = (11 + i * 8) * (.5 + pw * 1.2);
-        const x = hand.x - f.dir * (8 + i * 8);
-        const side = i % 2 ? 1 : -1;
-        const y = hand.y + side * (10 + i * 6) + Math.sin(f.st * 44 + i * 2) * 2;
-        ctx.globalAlpha = Math.min(.95, k * (.6 - i * .16));
-        ctx.fillStyle = i ? '#fff2cc' : '#ffffff';
-        ctx.fillRect(Math.round(x / w) * w, Math.round(y / w) * w, Math.round(len / w) * w, w);
-      }
-    }
-    ctx.restore();
-  },
-
-  /*  Отскок тела от пола. Тяжёлое падение не «прилипает»: регдолл один раз
-   *  подпрыгивает, кидает пыль и каплю крови. Порог — по фактической
-   *  скорости точек, поэтому лёгкое оседание не дёргается. */
+  /*  Таймеры сочности: короткая пауза между подскоками тела, чтобы удар
+   *  о пол не превращался в дрожь. */
   juiceTick(dt) {
     for (const f of this.fighters) {
-      if (f.flashT > 0) f.flashT = Math.max(0, f.flashT - dt);
       if (f.bounceCD > 0) f.bounceCD = Math.max(0, f.bounceCD - dt);
     }
   },
@@ -383,9 +342,6 @@ Object.assign(Game, {
   hitFX(att, vic, a, x, y) {
     const pw = a.pw || 0;
     this.fx.impact(x, y, att.dir, pw);
-    // короткая белая вспышка по телу и пиксельная звезда в точке удара
-    if (vic) vic.flashT = Math.max(vic.flashT || 0, .03 + pw * .045);
-    if (pw >= .45) this.burst(x, y, pw);
     // пот и слюна от любого внятного попадания
     if (pw >= .4) this.fx.puff(x, y, 2 + Math.round(pw * 3), .55);
     const head = a.zone === 'head';
@@ -478,11 +434,12 @@ Object.assign(Game, {
       }
       f.update(dt, opp, this.fighters);
     }
+    // сцепленные бойцы: расстояние, перевес, колени — всё в clinch.ts
+    clinchTick(dt);
     for (const f of this.fighters) {
       if (f.state === 'choke' && f.chokeTarget?.rig) f.buildRig(0);
     }
 
-    this.burstTick(dt);
     this.juiceTick(dt);
 
     // Расталкивание тел: держим дистанцию, кроме захватов и перекатов.
@@ -495,6 +452,9 @@ Object.assign(Game, {
         const B = alive[j];
         if (B.hp <= 0 || B.y >= 60 || Math.abs((A.gy - A.y) - (B.gy - B.y)) > 100 ||
           ['ragdoll', 'spawn', 'counter_carried', 'tactical_roll', 'hector_crawl', 'hector_remount'].includes(B.state)) continue;
+        const clinched = this.clinch && ((A === this.clinch.a && B === this.clinch.b) ||
+          (A === this.clinch.b && B === this.clinch.a));
+        if (clinched) continue;
         if (A.chokeTarget === B || B.chokeTarget === A || A.flankTarget === B || B.flankTarget === A ||
           A.lampPullTarget === B || B.lampPullTarget === A || A.assistTarget === B || B.assistTarget === A) continue;
         const dx = B.x - A.x, m = 54;
@@ -537,27 +497,28 @@ Object.assign(Game, {
     // статичная карта
     ctx.drawImage(this.bg, 0, 0, W, H);
 
-    // кровь на полу и лужи
-    const blood = this.fx.bloodField;
-    if (this.bloodVersion !== blood.version) {
-      clearPixelLayer(this.bloodLayer); blood.drawBase(this.bloodLayer.ctx);
-      this.bloodVersion = blood.version;
-    }
-    ctx.drawImage(this.bloodLayer.canvas, 0, 0, W, H);
-    // общее зерно поверх крови: пол и лужа получают одну и ту же текстуру
-    if (this.floorTex) ctx.drawImage(this.floorTex.canvas, 0, 0, W, H);
+    // Пол: кровь уже вписена в пиксели самой плиты (см. rebuildFloor),
+    // поэтому здесь просто один цельный слой материала.
+    this.rebuildFloorIfNeeded();
+    if (this.floorMat) ctx.drawImage(this.floorMat, 0, this.floorTop, W, H - this.floorTop);
 
     const dependent = f => ['choked', 'counter_carried'].includes(f.state) || !!f.assistedBy;
     const baseOrder = [...this.fighters.filter(f => f.hp <= 0),
       ...this.fighters.filter(f => f.hp > 0 && !dependent(f)),
       ...this.fighters.filter(f => f.hp > 0 && dependent(f))];
+    // В захвате верхний боец рисуется последним: его рука лежит на плече
+    // партнёра, и она должна быть видна, а не уходить под чужой корпус.
+    if (this.clinch && this.clinch.a) {
+      const i = baseOrder.indexOf(this.clinch.a);
+      if (i >= 0) { baseOrder.splice(i, 1); baseOrder.push(this.clinch.a); }
+    }
     const fallingOrder = [...baseOrder.filter(f => !fighterStillFalling(f)),
       ...baseOrder.filter(f => fighterStillFalling(f))];
 
     for (const f of fallingOrder) {
       if (!f.rig || (f.state === 'spawn' && f.sp === 0)) continue;
       f.visible = true;
-      const paintLayer = (layer, paint, doTint = true, doFlash = true) => {
+      const paintLayer = (layer, paint, doTint = true) => {
         clearPixelLayer(layer);
         const q = layer.ctx;
         q.save();
@@ -569,14 +530,6 @@ Object.assign(Game, {
         q.setTransform(layer.scale, 0, 0, layer.scale, 0, 0);
         try { paint(q); } catch (err) { console.warn('Fighter draw recovered:', f.id, err); }
         q.restore();
-        if (doFlash && f.flashT > 0) {
-          q.save(); q.setTransform(1, 0, 0, 1, 0, 0);
-          q.globalCompositeOperation = 'source-atop';
-          q.globalAlpha = Math.min(.42, f.flashT * 8);
-          q.fillStyle = '#ffffff';
-          q.fillRect(0, 0, layer.canvas.width, layer.canvas.height);
-          q.restore();
-        }
         if (doTint && f.hp <= 0 && f.rag && f.rag.frozen && f.corpseFade > .015) {
           q.save(); q.setTransform(1, 0, 0, 1, 0, 0);
           q.globalCompositeOperation = 'source-atop';
@@ -599,7 +552,7 @@ Object.assign(Game, {
       paintLayer(this.frontLayer, q => {
         drawFighterFrontArm(q, f);
         if (f.chair?.attached) drawWheelchairFront(q, f.chair);
-      }, true, false);
+      }, true);
       // ближняя рука захвата рисуется поверх жертвы, а не за ней
       if (f.state === 'choked' && f.chokedBy?.rig) {
         paintLayer(this.frontLayer, q => drawFighterFrontArm(q, f.chokedBy), false);
@@ -610,9 +563,6 @@ Object.assign(Game, {
 
     // пыль от толчков, слэмов и падений
     this.drawDust(ctx);
-    // вспышки попаданий поверх тел
-    this.drawBursts(ctx);
-    this.drawStreaks(ctx);
 
     // эффекты, кровь в воздухе, звёздочки после нокдауна
     clearPixelLayer(this.fxLayer);

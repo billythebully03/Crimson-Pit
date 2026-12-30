@@ -38,6 +38,7 @@ export const Game = {
   autoSpawn: false,
   shiftCrouch: false,
   koCount: 0,
+  clinch: null,    // двое в захвате: { a, b, t, p, sep, knee, ... } (clinch.ts)
 
   // --- слои и фон (создаются в game.ts) ---
   bg: null,

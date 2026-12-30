@@ -22,6 +22,7 @@ import { RK } from './PibsPhy6/BodyPhysic';
 import { laserCutGeometry, splitArticulated, updateArticulated } from './severed';
 import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
 import { postHitTick, flourishPose, dragPose, wearPose, legDynamics } from './combat';
+import { clinchPose, clinchAim } from './clinch';
 import { createBrain, roomFor } from './brains';
 import { Game } from './world';
 
@@ -3729,6 +3730,7 @@ class Fighter{
   }
   targetPose(){
     const s=this.state,t=this.t,isHL=this.skin==='homelander';
+    if(Game.clinch){const cp=clinchPose(this);if(cp)return cp;}
     if(this.dragBody)return dragPose(this);
     if(this.flourishT>0)return flourishPose(this);
     switch(s){
@@ -3941,6 +3943,14 @@ class Fighter{
     let pose=guarding?guardWobblePose(this.cur,this):this.cur;
     if(this.skin==='hector'&&this.chair?.attached)pose=seatedHectorPose(pose,this);
     let R=computeRig(pose,this.x,this.gy,this.y+(this.hoverY||0),this.dir,false);
+    if(Game.clinch){
+      const g=clinchAim(this,R);
+      if(g){
+        aimArmWorld(R,'N',g.N.x,g.N.y,g.N.up,g.N.bend);
+        aimArmWorld(R,'F',g.F.x,g.F.y,g.F.up,g.F.bend);
+        R.cN=0;R.cF=1;   // хват раскрытой кистью, вторая рука сжата в защите
+      }
+    }
     if(this.tossGrip>0&&this.tossTarget&&this.tossTarget.rig){
       const B=this.tossTarget.rig;
       aimArmWorld(R,'N',B.pel.x+B.dir*2,B.pel.y-14);

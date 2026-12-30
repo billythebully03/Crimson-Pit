@@ -3,3 +3,4 @@ dist/
 tools/.sim-bundle.mjs
 .arena/
 *.log
+tools/.*-bundle.mjs

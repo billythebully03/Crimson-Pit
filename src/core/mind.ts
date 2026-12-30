@@ -17,6 +17,7 @@
  */
 import { Game } from './world';
 import { startFlourish } from './combat';
+import { clinchOf, startClinch } from './clinch';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 const DOWN = ['ragdoll', 'getup', 'spawn'];
@@ -39,7 +40,7 @@ function fresh(f) {
     regroupT: 0, regroupDir: 0, regroupCD: 0,
     baitT: 0, baitCD: rnd(2, 5), pileT: 0,
     drag: null, dragGrab: false, dragT: 0, dragCD: rnd(4, 9), dragAcc: 0, dragDir: 1,
-    flourishCD: rnd(4, 12),
+    flourishCD: rnd(4, 12), clinchCD: rnd(2, 6),
   }));
 }
 
@@ -51,7 +52,15 @@ export function updateMind(f, dt, opp, all) {
 
   m.sweepCD -= dt; m.comboCD -= dt; m.counterCD -= dt; m.finishT -= dt; m.tossCD -= dt;
   m.regroupT -= dt; m.regroupCD -= dt; m.baitT -= dt; m.baitCD -= dt; m.flourishCD -= dt;
-  m.dragT -= dt; m.dragCD -= dt; m.pileT -= dt;
+  m.dragT -= dt; m.dragCD -= dt; m.pileT -= dt; m.clinchCD -= dt;
+
+  // ---- 0. Захват. Пока сцеплены, управление не отдаём никому: расстояние,
+  //         позу и колени ведёт clinch.ts, здесь только «не мешать».
+  if (clinchOf(f)) {
+    c.mx = 0; c.punch = false; c.run = false; c.jump = false;
+    c.hop = false; c.crouch = false; c.atk = undefined;
+    return true;
+  }
 
   const movable = st === 'idle' || st === 'run';
   // Серия продолжается и после удара: пока боец не сбит, план не бросаем.
@@ -157,6 +166,28 @@ export function updateMind(f, dt, opp, all) {
     m.comboI = 0; m.comboGap = rnd(0, .05);
     m.pileT = rnd(.7, 1.4);            // пока идёт свалка — не отступаю
     return true;
+  }
+
+  // ---- 2в. Клинч. Берутся только по причине: зажали в углу и уже нечем
+  //         дышать, враг обескровлен — его надо додавить вплотную, или он
+  //         сам промахнулся и открылся на дистанции хвата.
+  if (live && !f.dragBody && m.clinchCD <= 0 && opp.skin !== 'hector' && f.skin !== 'hector' &&
+      f.state === 'idle' && ['idle', 'guard', 'run', 'attack', 'hit', 'guard_recoil',
+        'overextend', 'push_stagger'].includes(opp.state) && f.y < 4 && opp.y < 4 &&
+      Math.abs(f.gy - opp.gy) < 24 && dist < 96 && dist > 14) {
+    const worn = f.hp / Math.max(1, f.maxHp || 100) < .55;         // выдохся — вяжу
+    const hurtOpp = opp.hp / Math.max(1, opp.maxHp || 100) < .45;  // враг готов — додавить
+    const beaten = (f.hits?.head || 0) + (f.hits?.body || 0) >= 3 && f.hp < f.maxHp * .8;
+    const wobbly = ['hit', 'push_stagger', 'overextend', 'guard_recoil'].includes(opp.state);
+    const chaining = opp.state === 'attack';
+    const reason = worn || beaten ? 'press' : 'smother';
+    const chance = (worn ? 1.7 : 0) + (beaten ? 2 : 0) + (hurtOpp ? 1.8 : 0) +
+      (wobbly ? 1.9 : 0) + (chaining ? .9 : 0) + .4;
+    if (chance > 0 && Math.random() < dt * chance) {
+      take();
+      if (startClinch(f, opp, reason)) { m.clinchCD = rnd(5, 9); return true; }
+      m.clinchCD = rnd(1.2, 2.4);
+    }
   }
 
   // ---- 3. Начать серию вблизи.
