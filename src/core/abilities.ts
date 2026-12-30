@@ -18,7 +18,7 @@
  *  Всё рисование дивана — в sofa-art.ts, здесь только поведение и слои.
  */
 import { Game } from './world';
-import { SOFA_W, SOFA_H, buildSofaArt } from './sofa-art';
+import { SOFA_W, SOFA_H, SEAT, buildSofaArt } from './sofa-art';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const rnd = (a, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
@@ -133,30 +133,30 @@ export function resetAbilities() {
 }
 
 /*  Дыра в подушке и уровень, на котором враг проваливается внутрь: середина
- *  сиденья в координатах спрайта (63, 30). */
-const seatHole = c => ({ x: c.x + 63, y: c.gy - SOFA_H + 30 });
+ *  сиденья в координатах спрайта (SEAT.x, SEAT.y) — то же место, что и в арте. */
+const seatHole = c => ({ x: c.x + SEAT.x, y: c.gy - SOFA_H + SEAT.y });
 
 function landSofa(c) {
   c.y = c.gy - SOFA_H;
   c.hit = true;
   c.squash = 1;
   const cx = c.x + SOFA_W / 2;
-  Game.dustBurst(c.x + 22, c.gy, .45, 0);
-  Game.dustBurst(c.x + SOFA_W - 22, c.gy, .45, 0);
+  Game.dustBurst(c.x + 30, c.gy, .45, 0);
+  Game.dustBurst(c.x + SOFA_W - 30, c.gy, .45, 0);
 
   const v = c.victim;
-  const caught = v && v.hp > 0 && Math.abs(v.x - cx) < 46;
+  const caught = v && v.hp > 0 && Math.abs(v.x - cx) < 54;
   if (!caught) {
     c.missed = true;
     for (let i = 0; i < 6; i += 1) {
-      c.bits.push({ x: cx + rnd(-14, 14), y: c.gy - 30, vx: rnd(-70, 70), vy: rnd(-120, -30), life: rnd(1.4, 2.6), max: 2.6, r: rnd(1.2, 2.4), fluff: true });
+      c.bits.push({ x: cx + rnd(-16, 16), y: c.gy - 46, vx: rnd(-70, 70), vy: rnd(-120, -30), life: rnd(1.4, 2.6), max: 2.6, r: rnd(1.2, 2.4), fluff: true });
     }
     return;
   }
 
   // Урон. Диван тяжёлый: четверть здоровья снимается сразу.
   v.hp = Math.max(0, v.hp - 26);
-  Game.fx.blood(cx + rnd(-6, 6), c.gy - 44, c.dir, 7, .42, c.gy);
+  Game.fx.blood(cx + rnd(-6, 6), c.gy - 56, c.dir, 7, .42, c.gy);
   if (Game.fx.landing) Game.fx.landing(cx, c.gy, .7);
 
   if (v.hp <= 0) { c.kind = 'kill'; flatten(c, v); }
@@ -191,16 +191,16 @@ function pinTargets(c) {
   const d = c.dir;
   return {
     pel: { x: h.x + d * 1, y: h.y - 2 },
-    neck: { x: h.x + d * 3, y: h.y - 36 },
-    head: { x: h.x + d * 4, y: h.y - 50 },
-    eN: { x: h.x + d * 17, y: h.y - 27 },
-    wN: { x: h.x + d * 9, y: h.y - 36 },
-    eF: { x: h.x - d * 15, y: h.y - 25 },
-    wF: { x: h.x - d * 7, y: h.y - 33 },
-    kN: { x: h.x + d * 7, y: h.y + 10 },
-    aN: { x: h.x + d * 9, y: h.y + 20 },
-    kF: { x: h.x - d * 6, y: h.y + 10 },
-    aF: { x: h.x - d * 8, y: h.y + 20 },
+    neck: { x: h.x + d * 3, y: h.y - 44 },
+    head: { x: h.x + d * 5, y: h.y - 60 },
+    eN: { x: h.x + d * 31, y: h.y - 6 },
+    wN: { x: h.x + d * 45, y: h.y - 13 },
+    eF: { x: h.x - d * 29, y: h.y - 5 },
+    wF: { x: h.x - d * 42, y: h.y - 12 },
+    kN: { x: h.x + d * 8, y: h.y - 4 },
+    aN: { x: h.x + d * 12, y: h.y + 6 },
+    kF: { x: h.x - d * 7, y: h.y - 4 },
+    aF: { x: h.x - d * 10, y: h.y + 6 },
   };
 }
 
@@ -227,7 +227,7 @@ function holdPin(c, dt) {
   if (c.bloodT <= 0) {
     c.bloodT = rnd(.35, .8);
     const h = seatHole(c);
-    Game.fx.drip(h.x + rnd(-6, 6), h.y + rnd(0, 8), c.gy, false, c.dir * 6);
+    Game.fx.drip(h.x + rnd(-10, 10), c.gy - 24, c.gy, false, c.dir * 4);
   }
 }
 
@@ -276,7 +276,7 @@ function flatten(c, v) {
   Game.koCount += 1;
 
   const S = Game.skinSprites && Game.skinSprites[v.skin];
-  const hy = c.gy - 40;
+  const hy = c.gy - 50;
   const plan = [
     { part: 'uArmF', side: -1, up: -200, sp: 330 },
     { part: 'lArmF', side: -1, up: -110, sp: 280 },
@@ -293,7 +293,7 @@ function flatten(c, v) {
       spr,
       w: spr ? spr.width * 1.8 : 10,
       h: spr ? spr.height * 1.8 : 14,
-      x: cx + p.side * rnd(4, 12),
+      x: cx + p.side * Math.max(26, SOFA_W * .5 - rnd(12, 30)),
       y: hy + rnd(-8, 8),
       vx: p.side * p.sp * rnd(.75, 1.25),
       vy: p.up * rnd(.7, 1.2),

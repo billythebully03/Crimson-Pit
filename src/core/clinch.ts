@@ -26,14 +26,14 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // Поза клинча. Дальше она живёт от перевеса и от дыхания, а не по таймеру.
 const C = {
-  H: 83, tl: 22, hd: -8, px: 1,
+  H: 83, tl: 14, hd: -17, px: -1,
   a1: 112, e1: 44, c1: 1, a2: 104, e2: 58, c2: 1,
-  f1x: 12, f1h: 0, fa1: 0, f2x: -16, f2h: 0, fa2: 0,
+  f1x: 19, f1h: 0, fa1: 0, f2x: -22, f2h: 0, fa2: 0,
   mo: .22, ey: 0, gx: 55, gy: 16, bt: 162, bg: 1,
 };
 
 export const CLINCH_TUNING = {
-  reach: 66,          // с какой дистанции можно взяться
+  reach: 74,          // с какой дистанции можно взяться
   sep: 56,            // нижняя граница дистанции: точную считает settle()
   maxTime: 3.1,       // дольше этого в захвате никто не стоит
   kneeEvery: .95,     // как часто колено при явном перевесе
@@ -125,9 +125,10 @@ function press(f, t, seed) {
 function settle(st) {
   const { a, b, s } = st;
   const offA = headOffset(st.a), offB = headOffset(st.b);
-  // Головы в профиль всё равно перекрываются: люди в захвате стоят лоб в
-  // лоб. Поэтому корпуса ставим почти вплотную, а головы разводим по высоте.
-  st.sep = clamp(offA + offB + 31, 58, 76);
+  // Держатся на вытянутых руках: корпуса расходятся на ширину предплечий, чтобы
+  // в профиль не получалось «губы в губы». Головы при этом всё равно почти
+  // сходятся, поэтому их ещё и разводим по высоте.
+  st.sep = clamp(offA + offB + 74, 94, 118);
   if (st.sepNow === undefined) st.sepNow = st.sep;
   const sep = st.sepNow;
   const mid = (a.x + b.x) / 2;
@@ -160,7 +161,7 @@ export function clinchTick(dt) {
   const dead = f => !f || f.hp <= 0 ||
     (!['idle', 'guard'].includes(f.state) && !(f.state === 'attack' && st.t < .1)) ||
     f.y > 6 || Math.abs(f.gy - b.gy) > 40;
-  if (dead(a) || dead(b) || Math.abs(b.x - a.x) > 110) { breakClinch('lost'); return; }
+  if (dead(a) || dead(b) || Math.abs(b.x - a.x) > 128) { breakClinch('lost'); return; }
 
   st.t += dt;
   st.enter = Math.min(1, st.enter + dt / .16);
