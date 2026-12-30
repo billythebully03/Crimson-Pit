@@ -109,21 +109,77 @@ export function postHitTick(f, dt) {
     f.revengeT -= dt;
     if (f.revengeT <= 0) f.revengeOn = null;
   }
+  // Шаг считается по пройденному пути, а не по времени: темп ног сам
+  // подстраивается под скорость. Замедлился — шаг реже и короче.
+  f.stepDist = (f.stepDist || 0) + Math.abs(f.vx || 0) * dt;
+  if (f.stepDist > 90) f.stepDist -= 90;
+  // Руки держат тело ровно столько, сколько длится бросок.
+  if (f.tossGrip > 0) {
+    f.tossGrip -= dt;
+    if (f.tossGrip <= 0) f.tossTarget = null;
+  }
+  // Бросок, вторая фаза: тело, поднятое над полом, уходит назад через
+  // плечо. Импульс даётся один раз, дальше это обычный регдолл.
+  if (f.tossT > 0) {
+    f.tossT -= dt;
+    if (f.tossT <= 0 && f.rag && f.tossBy) {
+      const dir = f.tossDir || 1;
+      // в launch положительный vy — это вверх
+      f.rag.launch(-dir * 300, 240, true);
+      f.tossBy = null;
+    }
+  }
 }
 
 /*  Волочение тела. Боец идёт спиной вперёд, лицом к трупу, наклонён к нему,
  *  колени согнуты, шаг короткий и тяжёлый: видно, что тащит вес. Руки на
  *  ноге ставит ядро (IK на голень), здесь только корпус и ноги. */
 export function dragPose(f) {
-  const ph = (f.t || 0) * 4.6;
-  const s = Math.sin(ph), step = Math.max(0, s), lift = Math.max(0, -s);
+  // Ноги не по таймеру: фаза шага берётся из пройденного пути, а размах —
+  // из скорости. Тащит быстро — ноги семенят, встал на месте — шаг замирает
+  // и вес переносится на опорную ногу.
+  const spd = Math.abs(f.vx || 0);
+  const amp = Math.min(1, spd / 90);                       // 0 стоя … 1 на полном ходу
+  const ph = ((f.stepDist || 0) / 90) * Math.PI * 2;        // один цикл на 90 px
+  const s = Math.sin(ph), c = Math.cos(ph);
+  const swing = Math.max(0, s), stance = Math.max(0, -s);
+  const breathe = Math.sin((f.t || 0) * 2.2) * (1 - amp);
   return P({
-    H: 64 + step * 2, tl: 40 + s * 3.5, hd: 17 + s * 2, px: 5 - s * 1.5,
-    a1: 66, e1: 34, c1: 0, a2: 58, e2: 40, c2: 0,
-    f1x: 21 + s * 10, f1h: step * 6, fa1: s * 12,
-    f2x: -21 - s * 9, f2h: lift * 6, fa2: -s * 12,
-    mo: .08 * step,
+    H: 63 - amp * 2 + swing * 2 + breathe * .8,
+    tl: 41 + amp * 3 + s * 2.2,
+    hd: 17 + amp * 2 + (1 - amp) * 2,
+    px: 5 - s * 2 * amp,
+    a1: 66 - s * 2, e1: 34 + c * 3, c1: 0,
+    a2: 58 + s * 2, e2: 40 - c * 3, c2: 0,
+    // передняя нога выносится, задняя остаётся опорной
+    f1x: 21 + swing * 12 * amp + (1 - amp) * 2,
+    f1h: swing * 7 * amp, fa1: s * 13 * amp,
+    f2x: -20 - stance * 10 * amp,
+    f2h: stance * 5 * amp, fa2: -s * 10 * amp,
+    mo: .06 * amp,
   });
+}
+
+/*  Ноги в свободных позах (стойка, шаг). Поза ног чуть подстраивается под
+ *  фактическое движение: шаг считается по пройденному пути, а при толчке
+ *  или торможении вес уезжает на заднюю ногу. Это добавка в пару пикселей —
+ *  она не ломает контакт стоп с полом, но убирает «стеклянную» стойку. */
+export function legDynamics(tp, f) {
+  if (!tp || !f) return tp;
+  if (!['idle', 'guard', 'duck'].includes(f.state)) return tp;
+  const vx = f.vx || 0, spd = Math.abs(vx);
+  if (spd < 8) return tp;
+  const out = Object.assign({}, tp);
+  const push = Math.max(-1, Math.min(1, vx / 260));   // толчок вперёд/назад
+  const ph = ((f.stepDist || 0) / 70) * Math.PI * 2;
+  const s = Math.sin(ph);
+  // опорная нога отъезжает против движения, свободная подтягивается
+  out.f1x = (out.f1x || 0) - push * 5 + s * 2;
+  out.f2x = (out.f2x || 0) - push * 7 - s * 2;
+  out.px = (out.px || 0) - push * 1.6;
+  out.H = (out.H || 84) - Math.max(0, push) * 1.5;
+  out.tl = (out.tl || 0) + push * 1.8;
+  return out;
 }
 
 /*  Износ. Чем меньше здоровья, тем ниже корпус и тяжелее плечи: боец

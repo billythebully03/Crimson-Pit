@@ -21,7 +21,7 @@ import { TIE_N, TIE_SEG, CAPE_N, CAPE_SEG } from './PibsPhy6/ClothPhysic';
 import { RK } from './PibsPhy6/BodyPhysic';
 import { laserCutGeometry, splitArticulated, updateArticulated } from './severed';
 import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
-import { postHitTick, flourishPose, dragPose, wearPose } from './combat';
+import { postHitTick, flourishPose, dragPose, wearPose, legDynamics } from './combat';
 import { createBrain, roomFor } from './brains';
 import { Game } from './world';
 
@@ -558,7 +558,17 @@ const ATK=[
 // кулаком не достать — по бегущему на тебя или по тому, кто заслонился.
 {n:'sweep',dur:.62,hs:.18,he:.34,cancel:.42,reach:128,dmg:3,zone:'torso',pw:.45,stun:.5,kb:20,
   launch:true,lvx:95,lvy:190,fist:null,lt:.04,lunge:230,y:[18,92],
-  kf:KF([[0,{}],[.11,SWP_A],[.2,SWP_S],[.34,SWP_S],[.62,{}]])}
+  kf:KF([[0,{}],[.11,SWP_A],[.2,SWP_S],[.34,SWP_S],[.62,{}]])},
+// Бросок. Держится за корпус в упор, дёргает вверх и уводит тело по дуге
+// назад через себя. Урон небольшой, но боец уходит в регдолл на полсекунды.
+{n:'toss',dur:.78,hs:.2,he:.3,cancel:9,reach:98,dmg:9,zone:'torso',pw:.75,stun:.6,kb:0,
+  toss:true,holdT:.2,lift:700,fist:null,lt:.06,lunge:250,y:[40,172],
+  kf:KF([[0,{}],
+    [.12,P({H:70,tl:26,px:6,hd:12,a1:84,e1:24,c1:0,a2:74,e2:30,c2:0,f1x:26,f2x:-24})],
+    [.2,P({H:62,tl:34,px:10,hd:18,a1:96,e1:14,c1:0,a2:88,e2:20,c2:0,f1x:30,f2x:-20})],
+    [.34,P({H:80,tl:-18,px:-4,hd:-6,a1:20,e1:60,c1:1,a2:36,e2:70,c2:1,f1x:22,f2x:-26})],
+    [.5,P({H:84,tl:2,px:0,a1:40,e1:110,c1:1,a2:24,e2:130,c2:1,f1x:24,f2x:-22})],
+    [.78,{}]])}
 ];
 // Оружия и способностей нет: у всех персонажей один набор ударов.
 const atkSetFor=()=>ATK;
@@ -2940,6 +2950,7 @@ class Fighter{
     const py=impact?impact.y:this.gy-this.y-(a.zone==='head'?166:a.zone==='torso'?122:38);
     Game.hitFX(att,this,a,px,py);
     injure(this,a.zone,a.pw);
+    if(a.toss&&this.hp>0){this.takeToss(att,a);att.tossGrip=a.holdT+.16;att.tossTarget=this;return;}
     if(this.hp<=0){
       Game.ko(this,att,Object.assign({},a,{noStagger:a.noStagger||!mayStagger}));return;
     }
@@ -2973,6 +2984,17 @@ class Fighter{
       this.lastAttacker=att;this.revengeOn=att;this.revengeT=3.2;
       if(a.pull)this.x=clamp(att.x+att.dir*a.pull,this.minX,this.maxX);
     }
+  }
+  takeToss(att,a){
+    // Тело не «оглушают», а отрывают от пола: сначала рывок вверх, потом
+    // (по таймеру в combat.ts) полёт назад через себя.
+    this.breakChoke();this.breakAssist();this.boxing=false;
+    this.tossBy=att;this.tossT=a.holdT||.2;this.tossDir=att.dir;
+    if(this.state==='ragdoll'&&this.rag){this.rag.wake();this.rag.launch(-att.dir*240,520,true);this.tossBy=null;return;}
+    this.toRagdoll(0,0,true);
+    if(this.rag&&this.rag.p)this.rag.launch(-att.dir*20,(a.lift||700),true);
+    if(this.fx)this.fx.puff(this.x,this.gy-60,4,.6);
+    Snd.whoosh();
   }
   toRagdoll(vx,vy,gentle=false){
     this.prepareHighFall();
@@ -3899,6 +3921,7 @@ class Fighter{
     }
     let tp=this.targetPose();
     if(!this.dragBody)tp=wearPose(tp,this);
+    if(!this.dragBody)tp=legDynamics(tp,this);
     if(this.legInjuryTime>0&&['idle','run'].includes(this.state)&&Math.abs(this.vx)>8){
       // Asymmetric steps and a small weight shift make a shot leg visible in
       // motion while the wound remains attached to the underlying skin.
@@ -3914,6 +3937,12 @@ class Fighter{
     let pose=guarding?guardWobblePose(this.cur,this):this.cur;
     if(this.skin==='hector'&&this.chair?.attached)pose=seatedHectorPose(pose,this);
     let R=computeRig(pose,this.x,this.gy,this.y+(this.hoverY||0),this.dir,false);
+    if(this.tossGrip>0&&this.tossTarget&&this.tossTarget.rig){
+      const B=this.tossTarget.rig;
+      aimArmWorld(R,'N',B.pel.x+B.dir*2,B.pel.y-14);
+      aimArmWorld(R,'F',B.sh.x-B.dir*4,B.sh.y+10);
+      R.cN=R.cF=0;
+    }
     if(this.dragBody&&this.dragBody.rig){
       const B=this.dragBody.rig;
       const near=Math.abs(B.aN.x-this.x)<=Math.abs(B.aF.x-this.x)?B.aN:B.aF;

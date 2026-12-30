@@ -368,7 +368,7 @@ s.rep("""    if(this.hp<=0){
 # ------------------------------------------------------------------ 16. волочение трупа и износ
 # поза волочения и поза износа живут в combat.ts, здесь только вызовы
 s.rep("import { postHitTick, flourishPose } from './combat';",
-      "import { postHitTick, flourishPose, dragPose, wearPose } from './combat';")
+      "import { postHitTick, flourishPose, dragPose, wearPose, legDynamics } from './combat';")
 
 s.rep("    if(this.flourishT>0)return flourishPose(this);",
       """    if(this.dragBody)return dragPose(this);
@@ -376,7 +376,8 @@ s.rep("    if(this.flourishT>0)return flourishPose(this);",
 
 s.rep("    let tp=this.targetPose();",
       """    let tp=this.targetPose();
-    if(!this.dragBody)tp=wearPose(tp,this);""")
+    if(!this.dragBody)tp=wearPose(tp,this);
+    if(!this.dragBody)tp=legDynamics(tp,this);""")
 
 # вес в руках: с телом боец идёт медленнее, изношенный — тоже
 s.rep("      this.vx+=(c.mx*215-this.vx)*Math.min(1,dt*2.5);",
@@ -394,6 +395,55 @@ s.rep("    let R=computeRig(pose,this.x,this.gy,this.y+(this.hoverY||0),this.dir
       aimArmWorld(R,'F',near.x+up*10,near.y-9);
       R.cN=R.cF=0;
     }""")
+
+# ------------------------------------------------------------------ 17. бросок через бедро
+# новая атака: короткий заход, хват, рывок вверх и полёт тела через себя
+s.rep("""  kf:KF([[0,{}],[.11,SWP_A],[.2,SWP_S],[.34,SWP_S],[.62,{}]])}
+];""",
+"""  kf:KF([[0,{}],[.11,SWP_A],[.2,SWP_S],[.34,SWP_S],[.62,{}]])},
+// Бросок. Держится за корпус в упор, дёргает вверх и уводит тело по дуге
+// назад через себя. Урон небольшой, но боец уходит в регдолл на полсекунды.
+{n:'toss',dur:.78,hs:.2,he:.3,cancel:9,reach:98,dmg:9,zone:'torso',pw:.75,stun:.6,kb:0,
+  toss:true,holdT:.2,lift:700,fist:null,lt:.06,lunge:250,y:[40,172],
+  kf:KF([[0,{}],
+    [.12,P({H:70,tl:26,px:6,hd:12,a1:84,e1:24,c1:0,a2:74,e2:30,c2:0,f1x:26,f2x:-24})],
+    [.2,P({H:62,tl:34,px:10,hd:18,a1:96,e1:14,c1:0,a2:88,e2:20,c2:0,f1x:30,f2x:-20})],
+    [.34,P({H:80,tl:-18,px:-4,hd:-6,a1:20,e1:60,c1:1,a2:36,e2:70,c2:1,f1x:22,f2x:-26})],
+    [.5,P({H:84,tl:2,px:0,a1:40,e1:110,c1:1,a2:24,e2:130,c2:1,f1x:24,f2x:-22})],
+    [.78,{}]])}
+];""")
+
+# хват: тело поднимают, а не просто сбивают
+s.rep("""    Game.hitFX(att,this,a,px,py);
+    injure(this,a.zone,a.pw);""",
+"""    Game.hitFX(att,this,a,px,py);
+    injure(this,a.zone,a.pw);
+    if(a.toss&&this.hp>0){this.takeToss(att,a);att.tossGrip=a.holdT+.16;att.tossTarget=this;return;}""")
+
+# сам бросок
+s.rep("""  toRagdoll(vx,vy,gentle=false){""",
+"""  takeToss(att,a){
+    // Тело не «оглушают», а отрывают от пола: сначала рывок вверх, потом
+    // (по таймеру в combat.ts) полёт назад через себя.
+    this.breakChoke();this.breakAssist();this.boxing=false;
+    this.tossBy=att;this.tossT=a.holdT||.2;this.tossDir=att.dir;
+    if(this.state==='ragdoll'&&this.rag){this.rag.wake();this.rag.launch(-att.dir*240,520,true);this.tossBy=null;return;}
+    this.toRagdoll(0,0,true);
+    if(this.rag&&this.rag.p)this.rag.launch(-att.dir*20,(a.lift||700),true);
+    if(this.fx)this.fx.puff(this.x,this.gy-60,4,.6);
+    Snd.whoosh();
+  }
+  toRagdoll(vx,vy,gentle=false){""")
+
+# руки держат тело в момент броска
+s.rep("""    if(this.dragBody&&this.dragBody.rig){""",
+"""    if(this.tossGrip>0&&this.tossTarget&&this.tossTarget.rig){
+      const B=this.tossTarget.rig;
+      aimArmWorld(R,'N',B.pel.x+B.dir*2,B.pel.y-14);
+      aimArmWorld(R,'F',B.sh.x-B.dir*4,B.sh.y+10);
+      R.cN=R.cF=0;
+    }
+    if(this.dragBody&&this.dragBody.rig){""")
 
 s.L += ['', '/* ============================ EXPORTS ДЛЯ ИГРОВОГО СЛОЯ ============================ */',
         'export { Fighter, FX, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,',

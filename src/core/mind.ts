@@ -35,7 +35,7 @@ function fresh(f) {
   return (f.mind || (f.mind = {
     sweepCD: rnd(.5, 1.6),
     combo: null, comboI: 0, comboGap: 0, comboCD: rnd(.6, 2),
-    counterCD: 0, finishT: 0,
+    counterCD: 0, finishT: 0, tossCD: rnd(2, 5),
     regroupT: 0, regroupDir: 0, regroupCD: 0,
     baitT: 0, baitCD: rnd(2, 5), pileT: 0,
     drag: null, dragGrab: false, dragT: 0, dragCD: rnd(4, 9), dragAcc: 0, dragDir: 1,
@@ -49,7 +49,7 @@ export function updateMind(f, dt, opp, all) {
   const c = f.ctrl;
   const st = f.state;
 
-  m.sweepCD -= dt; m.comboCD -= dt; m.counterCD -= dt; m.finishT -= dt;
+  m.sweepCD -= dt; m.comboCD -= dt; m.counterCD -= dt; m.finishT -= dt; m.tossCD -= dt;
   m.regroupT -= dt; m.regroupCD -= dt; m.baitT -= dt; m.baitCD -= dt; m.flourishCD -= dt;
   m.dragT -= dt; m.dragCD -= dt; m.pileT -= dt;
 
@@ -125,6 +125,26 @@ export function updateMind(f, dt, opp, all) {
     m.counterCD = rnd(1.4, 2.4);
     f.attackWait = Math.max(f.attackWait, .3);
     return true;
+  }
+
+  // ---- 2б. Бросок. Беру того, кто сам летит на меня (его импульс работает
+  //        на бросок), того, кто потерял равновесие, и обескровленного.
+  if (live && !f.dragBody && m.tossCD <= 0 && f.y < 6 && dist < 106 && dist > 22) {
+    const chargingMe = (opp.state === 'run' || opp.state === 'dash' || opp.dive) &&
+      (f.x - opp.x) * (opp.dir || toward) > -10;
+    const offBalance = opp.state === 'push_stagger' || opp.state === 'overextend' ||
+      opp.state === 'stagger_fall';
+    const worn = opp.hp / Math.max(1, opp.maxHp || 100) < .34;
+    if ((chargingMe || offBalance || worn) && Math.random() < dt * 3.2) {
+      take();
+      f.dir = toward;
+      if (f.state !== 'idle') { c.mx = 0; return true; }   // сначала встать на ноги
+      c.atk = 6;                                          // toss
+      c.punch = true;
+      m.tossCD = rnd(4.5, 8);
+      f.attackWait = Math.max(f.attackWait, rnd(.9, 1.3));
+      return true;
+    }
   }
 
   // ---- 3а. Свалка: на этой жертве уже висит другой — вступаю сразу, без
@@ -261,10 +281,15 @@ export function updateMind(f, dt, opp, all) {
       // С усилием: тянем рывками, а не ровным шагом.
       const tug = Math.sin(Game.time * 5.1) > -.35 ? 1 : .2;
       c.mx = room > 26 ? m.dragDir * tug : 0;
+      // Тело не замораживаем: оно остаётся в регдолле и тянется за ногу,
+      // поэтому руки, голова и вторая нога живут сами.
+      if (body.rag.frozen || body.rag.sleeping) body.rag.wake();
       const target = f.x + face * 32;
-      const pull = Math.max(-6, Math.min(6, target - ankle.x));
+      const pull = Math.max(-7, Math.min(7, target - ankle.x));
       if (Math.abs(pull) > .15) {
-        for (const k in R) { const pt = R[k]; pt.x += pull; pt.px += pull; }
+        // Тащим всё тело за ногу, но не замораживаем его: регдолл продолжает
+        // жить, поэтому голова, руки и вторая нога болтаются сами.
+        for (const k in R) { R[k].x += pull; R[k].px += pull; }
       }
       m.dragAcc -= dt;
       if (m.dragAcc <= 0 && Math.abs(pull) > 1.1) {
@@ -272,11 +297,12 @@ export function updateMind(f, dt, opp, all) {
         const bf = Game.fx && Game.fx.bloodField;
         if (bf) {
           const gy = body.gy;
-          // мазок идёт от туловища, голова оставляет отдельные капли
-          bf.add(R.pel.x + rnd(-6, 6), gy + rnd(-2, 0), 'drip', 1, false, gy, -m.dragDir * 50);
-          if (Math.random() < .55) {
+          // мазок только от того, что действительно волочится по полу
+          if (R.pel.y > gy - 34) bf.add(R.pel.x + rnd(-6, 6), gy + rnd(-2, 0), 'drip', 1, false, gy, -m.dragDir * 50);
+          if (R.head.y > gy - 30 && Math.random() < .6)
             bf.add(R.head.x + rnd(-8, 8), gy + rnd(-2, 2), 'drip', 1, false, gy, -m.dragDir * 40);
-          }
+          const sh = R.kN.y > gy - 30 ? R.kN : R.kF;
+          if (sh.y > gy - 22) bf.add(sh.x + rnd(-5, 5), gy + rnd(-1, 1), 'drip', 1, false, gy, -m.dragDir * 35);
         }
       }
       return true;
