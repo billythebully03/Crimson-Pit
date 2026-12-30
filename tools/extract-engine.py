@@ -285,7 +285,8 @@ s.rep("""    switch(this.state){
      case 'dizzy':{dizzyState(this,dt);break;}
      case 'fly_start':case 'fly_climb':case 'fly_cruise':case 'fly_hover':case 'fly_laser':
      case 'fly_dive':case 'fly_slam':case 'fly_grab':case 'fly_carry':case 'fly_hit':
-     case 'fly_land':{flightState(this,dt,targetOpp,allFighters);break;}
+     case 'fly_land':case 'fly_rise':case 'fly_stoop':case 'fly_ram':case 'fly_brake':{
+       flightState(this,dt,targetOpp,allFighters);break;}
      case 'fly_carried':{carriedState(this,dt);break;}
      case 'spawn':{""")
 
@@ -299,7 +300,7 @@ s.rep("""    const s=this.state,t=this.t,isHL=this.skin==='homelander';
 
 # в воздухе парение не нужно: высоту держит сам полёт
 s.rep("""    }else if(['stagger_fall',""",
-"""    }else if(['fly_start','fly_climb','fly_cruise','fly_hover','fly_laser','fly_dive','fly_slam','fly_grab','fly_carry','fly_hit','fly_land','fly_carried','stagger_fall',""")
+"""    }else if(!/^fly_/.test(this.state)&&['fly_carried','stagger_fall',""")
 
 # плащ: на малой скорости висит вниз, на большой уносится назад
 s.rep("bx*(180+wave*190)*fk", "bx*(70+wave*170)*fk*(.4+fastK*1.35)")
@@ -307,8 +308,7 @@ s.rep("by*(140+wave*190)*fk", "by*(55+wave*150)*fk*(.4+fastK*1.35)")
 
 # высоту полёта ведёт flightState, а не общая гравитация
 s.rep("""    if(!['ragdoll','spawn','lamp_hang'].includes(this.state)&&(this.y>0||this.vy>0)){""",
-"""    if(!['ragdoll','spawn','lamp_hang','fly_start','fly_climb','fly_cruise','fly_hover',
-      'fly_laser','fly_dive','fly_slam','fly_grab','fly_carry','fly_hit','fly_land'].includes(this.state)&&(this.y>0||this.vy>0)){""")
+"""    if(!['ragdoll','spawn','lamp_hang'].includes(this.state)&&!this.state.startsWith('fly_')&&(this.y>0||this.vy>0)){""")
 
 # снизу по летящему не попасть: разница высот больше вытянутой руки — мимо
 s.rep("""  takeHit(att,a,point){

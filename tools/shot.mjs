@@ -9,16 +9,19 @@ const { startGame, Game } = await import("./.sim-bundle.mjs");
 const api = startGame();
 api.spawn("homelander");
 api.spawn("jane");
-api.spawn("negan");
+api.spawn("negan"); api.spawn("walt"); api.spawn("saul");
 const raf = window.__raf;
 const h = Game.fighters.find(f => f.skin === "homelander");
 const want = new Map([
-  ["start", (s) => s.launched && s.t > .08],
-  ["cruise", (s) => s.t > .38],
-  ["hover", (s) => s.t > .45],
+  ["start", (s) => s.launched && s.t > .06],
+  ["rise", (s) => s.t > .06],
+  ["cruise", (s) => s.t > .3],
+  ["ram", (s) => s.t > .45],
+  ["grab", (s) => s.t > .2],
+  ["carry", (s) => s.t > .5],
+  ["brake", (s) => s.t > .3],
   ["laser", (s) => !!s.beam && s.t > .75],
-  ["carry", (s) => s.t > .9],
-  ["slam", (s) => s.t > .04],
+  ["slam", (s) => s.t > .05],
 ]);
 let t = 0;
 for (let i = 0; i < 60 * 45 && want.size; i++) {

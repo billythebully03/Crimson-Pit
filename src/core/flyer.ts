@@ -14,29 +14,38 @@ import { Game } from './world';
 
 /* ------------------------------------------------------------------ числа */
 const F = {
-  maxAlt: 372,           // выше верхней кромки арены не поднимаемся
-  hoverAlt: 92,          // парение: ступни над полом
-  cruiseAlt: 168,
-  carryAlt: 150,
-  gAccel: 1650,
-  maxSpeed: 660,
-  takeoffGather: .30,    // приседание перед толчком
-  takeoffPush: 960,
-  diveSpeed: 1150,
-  slamRadius: 200,
-  slamDamage: 15,
-  slamPush: 520,
-  laserDps: 27,
-  laserCharge: .52,
-  laserDur: 1.35,
-  laserCdMin: 5.5,
-  laserCdMax: 8.5,
-  cutHold: 1.15,
+  maxAlt: 340,           // выше верхней кромки арены не поднимаемся
+  cruiseAlt: 132,        // высота скоростного прохода
+  laserAlt: 96,          // зависание перед лучом
+  ramAlt: 44,            // высота прохода «сквозь толпу»
+  gAccel: 4200,          // разгон до полной скорости за ~0.3 с
+  maxSpeed: 1250,        // вилтрумская скорость: арена проскакивается за ~0.7 с
+  takeoffGather: .22,    // присед перед толчком
+  takeoffPush: 900,
+  takeoffFwd: 520,       // взлёт не вверх, а вперёд-вверх
+  diveSpeed: 1700,
+  slamRadius: 230,
+  slamDamage: 18,
+  slamPush: 760,
+  laserDps: 30,
+  laserCharge: .4,
+  laserDur: 1.15,
+  laserCdMin: 8,
+  laserCdMax: 12,
+  cutHold: 1,
   cutDur: .62,
-  flightCdMin: 4.2,
-  flightCdMax: 7,
-  grabReach: 78,
-};
+  flightCdMin: 15,       // после полёта — не меньше пятнадцати секунд
+  flightCdMax: 19,
+  grabReach: 96,
+  ramReach: 78,
+  ramDamage: 18,
+  ramPush: 900,
+  cruiseDur: .95,        // длительность скоростного прохода
+  ramDur: 1.05,
+  brakeDur: .55,         // торможение перед лазером
+  carryDur: .85,
+  throwSpeed: 520,
+}
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -68,6 +77,9 @@ export function resetFlight(f) {
     laserCd: rnd(2.5, 4.5),
     hold: 0,
     heldOn: null,
+    grabbed: false,
+    ramHits: null,
+    thrust: 0,
   };
   f.flyPoseNow = null;
 }
@@ -126,10 +138,15 @@ function startTakeoff(f, opp) {
   if (!f.rig) return false;
   const s = fl(f);
   s.target = opp || null;
-  if (opp) f.dir = opp.x >= f.x ? 1 : -1;
+  s.grabbed = false;
+  s.ramHits = null;
+  // разгоняемся в ту сторону, где больше места: проход должен быть длинным
+  const roomMid = (f.minX + f.maxX) / 2;
+  if (opp && Math.abs(opp.x - f.x) > 180) f.dir = opp.x >= f.x ? 1 : -1;
+  else f.dir = f.x < roomMid ? 1 : -1;
   s.beam = null;
   s.eye = 0;
-  f.vx *= .3;
+  f.vx *= .25;
   f.flyPoseNow = () => flightPose(f);
   setMode(f, 'start');
   return true;
@@ -153,7 +170,7 @@ export function flightTick(f, dt, opp, all) {
     return;
   }
   // попадание в воздухе — это не падение, а воздушная реакция: он гасит
-  // импульс, чуть проседает и возвращается в парение
+  // импульс, чуть проседает и возвращается в полёт
   if (st === 'hit' || st === 'run_hit_stop' || st === 'dizzy') setMode(f, 'hit');
 }
 
@@ -185,6 +202,46 @@ export function updateFlyerAI(f, dt, opp, all) {
   return false;
 }
 
+/* Края арены: разворот на полной скорости. */
+function edges(f) {
+  if (f.x <= f.minX + 24 && f.dir < 0) f.dir = 1;
+  else if (f.x >= f.maxX - 24 && f.dir > 0) f.dir = -1;
+}
+
+/* Воздушный след: короткие клубы за спиной, их тянет за полётом. */
+function trail(f, dt) {
+  const s = fl(f);
+  s.thrust = (s.thrust || 0) + dt;
+  if (s.thrust < .045) return;
+  s.thrust = 0;
+  if (!f.fx || Math.abs(f.vx) < 620) return;
+  f.fx.smoke(f.x - f.dir * rnd(18, 34), f.gy - f.y - rnd(28, 118),
+    -f.dir * rnd(30, 90), rnd(-14, 14), rnd(2, 5), rnd(7, 16), rnd(.16, .3), .18, 1);
+}
+
+/* Проход сквозь толпу: всех, кто оказался на линии, сносит с ног. */
+function ram(f, list, dt) {
+  const s = fl(f);
+  if (!s.ramHits) s.ramHits = new Set();
+  for (const o of list) {
+    if (o === f || o.hp <= 0 || o.state === 'fly_carried') continue;
+    if (s.ramHits.has(o) || o.y > 46) continue;
+    const dx = o.x - f.x;
+    if (Math.abs(dx) > F.ramReach) continue;
+    s.ramHits.add(o);
+    const side = Math.sign(dx) || f.dir;
+    o.takeHit(f, {
+      dmg: F.ramDamage, zone: 'torso', pw: 1, launch: true,
+      lvx: f.dir * F.ramPush, lvy: 280 + Math.random() * 240,
+      stun: .8, kb: F.ramPush * .45,
+    }, { x: o.x - side * 12, y: f.gy - Math.min(f.y + 70, 150) });
+    Game.dustBurst(o.x - side * 6, f.gy, .8, -f.dir);
+    if (f.fx) f.fx.puff(o.x, f.gy - rnd(60, 120), 3, .6);
+    Game.hs = Math.max(Game.hs, .055);
+    f.vx *= .965;
+  }
+}
+
 /* Машина состояний полёта (вызывается из case в ядре). */
 export function flightState(f, dt, opp, all) {
   const s = fl(f);
@@ -196,141 +253,160 @@ export function flightState(f, dt, opp, all) {
   c.noFace = true; c.crouch = false;
   if (!s.target || s.target.hp <= 0) s.target = pickTarget(f, all);
   const target = s.target && s.target.hp > 0 ? s.target : null;
+  const list = all || Game.fighters;
 
   switch (s.mode) {
     case 'start': {
       if (s.t < F.takeoffGather) {
-        f.vx *= Math.exp(-dt * 7);
-        f.y = Math.max(0, f.y - dt * 240);
-        if (s.t > F.takeoffGather * .5 && Math.random() < dt * 26) {
-          f.fx && f.fx.smoke(f.x + rnd(-24, 24), f.gy - rnd(0, 6), rnd(-70, 70), -rnd(15, 80),
-            rnd(7, 14), rnd(14, 26), rnd(.4, .8), .45, 1);
+        f.vx *= Math.exp(-dt * 11);
+        f.y = Math.max(0, f.y - dt * 320);
+        if (s.t > F.takeoffGather * .45 && f.fx && Math.random() < dt * 26) {
+          f.fx.smoke(f.x + rnd(-22, 22), f.gy - rnd(0, 6), rnd(-60, 60), -rnd(10, 70),
+            rnd(6, 12), rnd(12, 24), rnd(.3, .6), .4, 1);
         }
         break;
       }
       if (!s.launched) {
         s.launched = true;
         f.vy = F.takeoffPush;
-        dustBurst(f, 1);
-        Game.hs = Math.max(Game.hs, .045);
-        f.invT = Math.max(f.invT, .18);
+        f.vx = f.dir * F.takeoffFwd;
+        dustBurst(f, 1.15);
+        Game.dustBurst(f.x - f.dir * 30, f.gy, .9, -f.dir);
+        Game.hs = Math.max(Game.hs, .05);
+        f.invT = Math.max(f.invT, .2);
       }
-      f.vy = Math.max(300, f.vy - 1500 * dt);
-      f.y += f.vy * dt;
-      f.vx = approach(f.vx, f.dir * 220, 900, dt);
-      if (f.y > F.hoverAlt * .8) setMode(f, 'climb');
+      f.vy = Math.max(160, f.vy - 2600 * dt);
+      f.y = Math.min(F.maxAlt, f.y + f.vy * dt);
+      f.vx = approach(f.vx, f.dir * F.maxSpeed * .9, F.gAccel, dt);
+      if (f.y > F.cruiseAlt * .7) setMode(f, 'rise');
       break;
     }
-    case 'climb': {
-      f.vy = (F.cruiseAlt - f.y) * 5;
-      f.y = Math.max(0, f.y + f.vy * dt);
-      f.vx = approach(f.vx, (target ? Math.sign(target.x - f.x) || f.dir : f.dir) * F.maxSpeed * .8, F.gAccel, dt);
-      if (s.t > .5) setMode(f, 'cruise');
+    case 'rise': {
+      // добираем эшелон и полную скорость — без «повисания» в воздухе
+      f.vy = 0;
+      f.y = approach(f.y, F.cruiseAlt, 820, dt);
+      f.vx = approach(f.vx, f.dir * F.maxSpeed, F.gAccel, dt);
+      edges(f);
+      if (s.t > .16) setMode(f, 'cruise');
       break;
     }
     case 'cruise': {
-      if (target) f.dir = target.x >= f.x ? 1 : -1;
+      edges(f);
+      f.y = approach(f.y, F.cruiseAlt + Math.sin(s.t * 3.1 + f.seed) * 5, 620, dt);
       f.vx = approach(f.vx, f.dir * F.maxSpeed, F.gAccel, dt);
-      f.y = approach(f.y, F.cruiseAlt + Math.sin(s.t * 1.9 + f.seed) * 9, 320, dt);
-      if ((s.t > .55 && target && Math.abs(target.x - f.x) < 240) || s.t > 2.3) setMode(f, 'hover');
+      trail(f, dt);
+      // на проходе подхватываем ближайшего: нырок, захват за шею, вынос
+      if (!s.grabbed && target && target.y < 10) {
+        const d = (target.x - f.x) * f.dir;
+        if (d > -30 && d < 250) { setMode(f, 'grab'); break; }
+      }
+      if (s.t > F.cruiseDur) setMode(f, 'stoop');
       break;
     }
-    case 'hover': {
-      const dir = target ? (target.x >= f.x ? 1 : -1) : f.dir;
-      f.dir = dir;
-      f.vx = approach(f.vx, Math.abs(target ? target.x - f.x : 0) > 90 ? dir * 130 : 0, 420, dt);
-      f.y = approach(f.y, F.hoverAlt + Math.sin(s.t * 2.3 + f.seed) * 7, 190, dt);
-      if (s.t > .55) {
-        const close = target && Math.abs(target.x - f.x) < 230 && target.y < 12;
-        if (s.laserCd <= 0) { s.laserCd = rnd(F.laserCdMin, F.laserCdMax); setMode(f, 'laser'); }
-        else if (close && Math.random() < dt * 1.1) setMode(f, 'grab');
-        else if (s.t > 2.1) setMode(f, 'dive');
+    case 'stoop': {
+      // резкий спуск к толпе, на высоту удара
+      f.vx = approach(f.vx, f.dir * F.maxSpeed, F.gAccel, dt);
+      f.y = approach(f.y, F.ramAlt, 1700, dt);
+      edges(f);
+      if (f.y <= F.ramAlt + 6) { s.ramHits = new Set(); setMode(f, 'ram'); }
+      break;
+    }
+    case 'ram': {
+      edges(f);
+      f.y = approach(f.y, F.ramAlt, 1800, dt);
+      f.vx = approach(f.vx, f.dir * F.maxSpeed, F.gAccel, dt);
+      trail(f, dt);
+      ram(f, list, dt);
+      if (s.t > F.ramDur) {
+        if (s.laserCd <= 0 && list.some(o => o !== f && o.hp > 0)) {
+          s.laserCd = rnd(F.laserCdMin, F.laserCdMax);
+          setMode(f, 'brake');
+        } else setMode(f, 'dive');
       }
+      break;
+    }
+    case 'brake': {
+      // мёртвая остановка в воздухе перед лазером
+      f.vx = approach(f.vx, 0, 6000, dt);
+      f.y = approach(f.y, F.laserAlt, 620, dt);
+      if (s.t < dt * 1.6) {
+        Game.dustBurst(f.x - f.dir * 46, f.gy - f.y, .45, f.dir);
+        if (f.fx) f.fx.puff(f.x - f.dir * 30, f.gy - f.y - 60, 4, .55);
+      }
+      if (s.t > F.brakeDur) setMode(f, 'laser');
       break;
     }
     case 'laser': {
       f.vx = approach(f.vx, 0, 700, dt);
-      f.y = approach(f.y, F.hoverAlt + 18 + Math.sin(s.t * 1.7) * 5, 220, dt);
+      f.y = approach(f.y, F.laserAlt + 14 + Math.sin(s.t * 1.7) * 4, 460, dt);
       if (target) f.dir = target.x >= f.x ? 1 : -1;
       if (s.t < F.laserCharge) {
         s.eye = ease(clamp(s.t / F.laserCharge, 0, 1));
         break;
       }
       s.eye = 1;
-      const t = s.t - F.laserCharge;
-      aimAndBurn(f, dt, all, t);
-      if (t > F.laserDur) setMode(f, 'hover');
+      const lt = s.t - F.laserCharge;
+      aimAndBurn(f, dt, all, lt);
+      if (lt > F.laserDur) setMode(f, 'dive');
       break;
     }
     case 'grab': {
-      if (!target) { setMode(f, 'hover'); break; }
+      if (!target) { s.grabbed = true; setMode(f, 'cruise'); break; }
       const dir = target.x >= f.x ? 1 : -1;
       f.dir = dir;
-      f.vx = approach(f.vx, dir * 520, 1400, dt);
-      const wantAlt = Math.abs(target.x - f.x) < 120 ? 26 : 54;
-      f.y = approach(f.y, wantAlt, 420, dt);
-      if (Math.abs(target.x - f.x) < F.grabReach && f.y < 46) {
-        if (attach(f, target)) { setMode(f, 'carry'); break; }
+      f.vx = approach(f.vx, dir * F.maxSpeed * .8, 4800, dt);
+      f.y = approach(f.y, 30, 2000, dt);
+      if (Math.abs(target.x - f.x) < F.grabReach && f.y < 56) {
+        if (attach(f, target)) { s.grabbed = true; setMode(f, 'carry'); break; }
       }
-      if (s.t > 1.7) setMode(f, 'hover');
+      if (s.t > .55 || (target.x - f.x) * f.dir < -50) { s.grabbed = true; setMode(f, 'cruise'); }
       break;
     }
     case 'carry': {
       const v = s.victim;
       if (!v || v.state !== 'fly_carried' || v.hp <= 0) {
         if (v && v.state === 'fly_carried') releaseVictim(f, v, true);
-        setMode(f, 'hover');
+        setMode(f, 'stoop');
         break;
       }
-      f.y = approach(f.y, F.carryAlt, 300, dt);
-      f.vx = approach(f.vx, f.dir * 340, 900, dt);
-      if (f.x <= f.minX + 40) f.dir = 1;
-      if (f.x >= f.maxX - 40) f.dir = -1;
-      if (s.t > 1.85) {
+      edges(f);
+      f.vx = approach(f.vx, f.dir * F.maxSpeed * .72, 3000, dt);
+      f.y = approach(f.y, F.cruiseAlt, 900, dt);
+      trail(f, dt);
+      if (s.t > F.carryDur) {
         releaseVictim(f, v, true);
-        setMode(f, 'hover');
+        setMode(f, 'stoop');
       }
       break;
     }
     case 'dive': {
-      const tx = target ? target.x : f.x + f.dir * 200;
-      const dir = tx >= f.x ? 1 : -1;
-      f.dir = dir;
-      f.vx = approach(f.vx, dir * F.diveSpeed * .78, 2400, dt);
-      const remaining = Math.abs(tx - f.x);
-      const drop = Math.max(720, 320 + f.y * 3.4);
-      f.y = Math.max(0, f.y - drop * dt);
-      if (f.y <= .5 || (target && Math.abs(target.x - f.x) < 46 && f.y < 40) || s.t > 2.8) {
-        slam(f, all);
-        setMode(f, 'slam');
-      }
+      const tx = target ? target.x : f.x + f.dir * 240;
+      f.dir = tx >= f.x ? 1 : -1;
+      f.vx = approach(f.vx, f.dir * F.diveSpeed * .8, 5200, dt);
+      f.y = Math.max(0, f.y - Math.max(900, 360 + f.y * 5) * dt);
+      trail(f, dt);
+      if (f.y <= .5 || s.t > 1.4) { slam(f, all); setMode(f, 'slam'); }
       break;
     }
     case 'slam': {
       f.y = 0;
-      f.vx *= Math.exp(-dt * 9);
-      if (s.t > .5) {
-        if (Math.random() < .62 && f.hp > 4) {
-          s.target = target || pickTarget(f, all);
-          if (s.target) f.dir = s.target.x >= f.x ? 1 : -1;
-          startTakeoff(f, s.target) && setMode(f, 'start');
-        } else setMode(f, 'land');
-      }
+      f.vx *= Math.exp(-dt * 10);
+      if (s.t > .5) setMode(f, 'land');
       break;
     }
     case 'hit': {
       // гасим импульс и проседаем вниз, но не проваливаемся сквозь пол:
       // жёсткий пол на нуле, иначе разрыв координаты даёт ложную скорость
-      f.vy = clamp(f.vy - 900 * dt, -300, 160);
+      f.vy = clamp(f.vy - 900 * dt, -320, 160);
       f.y = f.y + f.vy * dt;
       if (f.y <= 0) { f.y = 0; f.vy = 0; }
-      if (s.t > .45) setMode(f, 'hover');
+      if (s.t > .38) setMode(f, f.y < 24 ? 'start' : 'cruise');
       break;
     }
     case 'land': {
       f.y = 0;
-      f.vx *= Math.exp(-dt * 8);
-      if (s.t > .42) {
+      f.vx *= Math.exp(-dt * 9);
+      if (s.t > .38) {
         f.state = 'idle';
         f.st = 0;
         f.invT = .2;
@@ -339,7 +415,7 @@ export function flightState(f, dt, opp, all) {
       break;
     }
     default: {
-      setMode(f, 'hover');
+      setMode(f, 'cruise');
       break;
     }
   }
@@ -350,9 +426,12 @@ export function flightState(f, dt, opp, all) {
   // поэтому скорость выводим из реального смещения. Ограничение обязательно:
   // поджатая координата иначе превращается в тысячные «скорости».
   if (dt > 0) f.vy = clamp((f.y - y0) / dt, -1100, 1100);
-  // Выше уровня удара его не достать: смысл полёта в том, что снизу
-  // кулаками до него не добраться. Окно уязвимости — взлёт и посадка.
-  if (f.y > 56 && f.hp > 0) f.invT = Math.max(f.invT, .12);
+  // На скорости его не достать: смысл полёта в том, что снизу кулаками по нему
+  // не попасть. Уязвим он там, где стоит: присед перед толчком, торможение,
+  // лазер, удар о землю и посадка.
+  if (f.hp > 0 && (f.y > 56 || ['rise', 'cruise', 'stoop', 'ram', 'carry', 'grab', 'dive'].includes(s.mode))) {
+    f.invT = Math.max(f.invT, .12);
+  }
 }
 
 /* Удар о землю: пыль, разлёт тел, короткая остановка кадра. */
@@ -414,9 +493,11 @@ function releaseVictim(f, v, throwIt) {
     v.st = 0;
   }
   if (throwIt) {
-    // отпускаем с высоты: тело падает оттуда, где висело
+    // швыряем с высоты вперёд: тело летит по дуге и врезается в пол
     v.y = Math.max(0, v.y);
-    v.toRagdoll(f.dir * (v.hp > 0 ? 190 : 120), v.hp > 0 ? 120 : 60);
+    v.toRagdoll(f.dir * F.throwSpeed, v.hp > 0 ? 150 : 90);
+    if (f.fx) f.fx.puff(v.x, f.gy - v.y - 60, 5, .7);
+    Game.hs = Math.max(Game.hs, .04);
   }
 }
 
@@ -591,6 +672,50 @@ export function flightPose(f) {
         mo: .5, ey: .4,
       });
     }
+    case 'rise': {
+      // выход на эшелон: корпус заваливается в горизонт, руки прижаты
+      const k = ease(clamp(t / .22, 0, 1));
+      return P({
+        H: 90, tl: lerp(-18, 40, k), hd: lerp(-14, -22, k), px: lerp(-3, 2, k),
+        a1: lerp(108, 40, k), e1: lerp(16, 14, k), c1: 0,
+        a2: lerp(-92, -34, k), e2: lerp(20, 18, k), c2: 0,
+        f1x: lerp(4, -40, k), f1h: lerp(-10, -20, k), fa1: lerp(110, 140, k),
+        f2x: lerp(-8, -34, k), f2h: lerp(-12, -16, k), fa2: lerp(106, 136, k),
+        mo: .5, ey: .4,
+      });
+    }
+    case 'stoop': {
+      // заваливается носом вниз, руки уходят назад
+      const k = ease(clamp(t / .2, 0, 1));
+      return P({
+        H: 90, tl: lerp(30, 66, k), hd: lerp(-10, 16, k), px: lerp(0, 5, k),
+        a1: lerp(30, -28, k), e1: 18, c1: 0, a2: lerp(-20, 24, k), e2: 22, c2: 0,
+        f1x: lerp(-20, -56, k), f1h: lerp(-10, 44, k), fa1: lerp(120, 148, k),
+        f2x: lerp(-24, -44, k), f2h: lerp(-8, 52, k), fa2: lerp(116, 144, k),
+        mo: .55, ey: .4,
+      });
+    }
+    case 'ram': {
+      // кулак вперёд, корпус горизонтально — проход сквозь толпу
+      return P({
+        H: 92, tl: 78 + Math.sin(b * 4) * 2, hd: -34, px: 8,
+        a1: 6, e1: 8, c1: 0, a2: 14, e2: 12, c2: 0,
+        f1x: -82, f1h: 82, fa1: 172, f2x: -74, f2h: 86, fa2: 168,
+        mo: .6, ey: .45,
+      });
+    }
+    case 'brake': {
+      // резкое торможение: грудь вперёд, руки сметает назад
+      const k = ease(clamp(t / .18, 0, 1));
+      return P({
+        H: lerp(88, 82, k), tl: lerp(20, -14, k), hd: lerp(6, -10, k), px: lerp(2, -4, k),
+        a1: lerp(40, -58, k), e1: lerp(24, 30, k), c1: 0,
+        a2: lerp(-16, -66, k), e2: lerp(30, 28, k), c2: 0,
+        f1x: lerp(-20, 8, k), f1h: lerp(20, -6, k), fa1: lerp(130, 92, k),
+        f2x: lerp(-26, -12, k), f2h: lerp(14, -10, k), fa2: lerp(126, 88, k),
+        mo: .5, ey: .3,
+      });
+    }
     case 'cruise': {
       // «суперменский» полёт: тело почти горизонтально, руки вдоль корпуса
       const k = ease(clamp((t + .15) / .5, 0, 1));
@@ -691,10 +816,41 @@ export function flightPose(f) {
 /* Луч и свечение глаз рисуются поверх бойцов, в мировых координатах.
    Тело луча — плотный красный (source-over), вокруг — аддитивное свечение:
    на сером фоне один only-lighter даёт розовую кашу. */
+/* Скоростные штрихи: без них полёт читается как обычное перемещение. */
+function drawSpeedLines(g, f, s) {
+  const spd = Math.abs(f.vx || 0);
+  if (spd < 640) return;
+  if (!['cruise', 'ram', 'dive', 'rise', 'stoop', 'carry', 'grab'].includes(s.mode)) return;
+  const R = f.rig;
+  const k = clamp((spd - 640) / 620, 0, 1);
+  const back = -f.dir;
+  const topY = Math.min(R.head.y, R.pel.y) - 14;
+  const botY = Math.max(R.head.y, R.pel.y) + 52;
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  g.lineCap = 'round';
+  const n = 7 + Math.round(k * 8);
+  for (let i = 0; i < n; i++) {
+    const a = Math.random();
+    const y = lerp(topY, botY, a);
+    const x0 = f.x + back * (12 + Math.random() * 30);
+    const len = 46 + Math.random() * (80 + 170 * k);
+    const alpha = (.045 + .15 * k) * (1 - a * .3);
+    g.strokeStyle = `rgba(228,238,255,${alpha.toFixed(3)})`;
+    g.lineWidth = 1 + Math.random() * 1.9;
+    g.beginPath();
+    g.moveTo(x0, y);
+    g.lineTo(x0 + back * len, y + rnd(-5, 5));
+    g.stroke();
+  }
+  g.restore();
+}
+
 export function drawFlightFX(g, f) {
   if (f.skin !== 'homelander' || !f.rig) return;
   const s = f.flight;
   if (!s) return;
+  drawSpeedLines(g, f, s);
   const eye = s.eye || 0;
   const beam = s.beam;
 

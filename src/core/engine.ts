@@ -3147,8 +3147,7 @@ class Fighter{
     if(this.state!=='attack')this.comboT+=dt;
     if(this.burns.length){for(const b of this.burns)b.life-=dt;this.burns=this.burns.filter(b=>b.life>0);}
     for(const b of this.bloodStains)b.age+=dt;
-    if(!['ragdoll','spawn','lamp_hang','fly_start','fly_climb','fly_cruise','fly_hover',
-      'fly_laser','fly_dive','fly_slam','fly_grab','fly_carry','fly_hit','fly_land'].includes(this.state)&&(this.y>0||this.vy>0)){
+    if(!['ragdoll','spawn','lamp_hang'].includes(this.state)&&!this.state.startsWith('fly_')&&(this.y>0||this.vy>0)){
       if(this.gy===Game.gy)this.fallPeak=Math.max(this.fallPeak,this.y);
       this.vy-=2200*dt;this.y+=this.vy*dt;
       if(this.y<=0){const im=-this.vy;this.y=0;this.vy=0;this.onLand(im);}
@@ -3167,7 +3166,8 @@ class Fighter{
      case 'dizzy':{dizzyState(this,dt);break;}
      case 'fly_start':case 'fly_climb':case 'fly_cruise':case 'fly_hover':case 'fly_laser':
      case 'fly_dive':case 'fly_slam':case 'fly_grab':case 'fly_carry':case 'fly_hit':
-     case 'fly_land':{flightState(this,dt,targetOpp,allFighters);break;}
+     case 'fly_land':case 'fly_rise':case 'fly_stoop':case 'fly_ram':case 'fly_brake':{
+       flightState(this,dt,targetOpp,allFighters);break;}
      case 'fly_carried':{carriedState(this,dt);break;}
      case 'spawn':{
       this.spT-=dt;
@@ -3604,7 +3604,7 @@ class Fighter{
       this.hoverY=0;
     }else if(this.state==='spawn'){
       this.hoverY=this.sp<3?0:HL_HOVER*ease(clamp(1-this.spT/.45,0,1));
-    }else if(['fly_start','fly_climb','fly_cruise','fly_hover','fly_laser','fly_dive','fly_slam','fly_grab','fly_carry','fly_hit','fly_land','fly_carried','stagger_fall','push_stagger','shove','lamp_jump','lamp_hang','lamp_pull','tactical_roll','standing_dropkick','sit_enter','social_sit','sit_exit','bath_enter','social_bath','bath_exit','prop_pickup','radio_use','social_broadcast','social_listen','social_dance','social_chat'].includes(this.state)){
+    }else if(!/^fly_/.test(this.state)&&['fly_carried','stagger_fall','push_stagger','shove','lamp_jump','lamp_hang','lamp_pull','tactical_roll','standing_dropkick','sit_enter','social_sit','sit_exit','bath_enter','social_bath','bath_exit','prop_pickup','radio_use','social_broadcast','social_listen','social_dance','social_chat'].includes(this.state)){
       this.hoverY=0;
     }else if(this.state==='getup'){
       const poseTime=this.st*GETUP_DUR/(this.fastGetup?FAST_GETUP_RECOVERY:GETUP_RECOVERY);
