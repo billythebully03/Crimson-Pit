@@ -28,7 +28,19 @@ button { font: inherit; }
   border: 2px solid #111; background: #1b1b1b;
   box-shadow: 0 10px 30px rgba(0,0,0,.35);
 }
-.spawnList li + li { margin-top: 2px; }
+.spawnList ul { margin: 0; padding: 0; list-style: none; }
+.spawnList ul li + li { margin-top: 2px; }
+.spawnGroup + .spawnGroup { margin-top: 6px; }
+.spawnGroupTitle {
+  margin: 0 0 4px; padding: 4px 6px 3px;
+  display: flex; align-items: baseline; gap: 6px;
+  font: 700 9px/1.1 ui-monospace, monospace; letter-spacing: .12em;
+  color: #9a9a9a; background: #151515;
+}
+.spawnGroupTitle span {
+  font: 500 9px/1.1 ui-monospace, monospace; letter-spacing: .02em; color: #6f6f6f;
+  text-transform: none;
+}
 .spawnList button {
   width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 8px;
   border: 0; background: #262626; color: #f2f2f2; cursor: pointer; text-align: left;

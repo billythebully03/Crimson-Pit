@@ -265,6 +265,86 @@ del s.L[i:i+3]
 s.rep("this.attackWait-=dt;this.hopCD-=dt;this.farCD-=dt;this.laserCD-=dt;",
       "this.attackWait-=dt;this.hopCD-=dt;this.farCD-=dt;")
 
+
+# ------------------------------------------------------------------ 15. темп боя и класс летунов
+s.rep("""import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';""",
+"""import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
+import { COMBAT_TUNING } from './classes';
+import { postHitTick, dizzyState, dizzyPose } from './combat';
+import { flightTick, flightState, flightPose, carriedState, isFlying } from './flyer';""")
+
+# тик темпа/полёта до машины состояний
+s.rep("""    this.t+=dt;this.st+=dt;const c=this.ctrl;""",
+"""    this.t+=dt;this.st+=dt;const c=this.ctrl;
+    postHitTick(this,dt);flightTick(this,dt,targetOpp,allFighters);""")
+
+# состояния: оглушение и весь полёт
+s.rep("""    switch(this.state){
+     case 'spawn':{""",
+"""    switch(this.state){
+     case 'dizzy':{dizzyState(this,dt);break;}
+     case 'fly_start':case 'fly_climb':case 'fly_cruise':case 'fly_hover':case 'fly_laser':
+     case 'fly_dive':case 'fly_slam':case 'fly_grab':case 'fly_carry':case 'fly_hit':
+     case 'fly_land':{flightState(this,dt,targetOpp,allFighters);break;}
+     case 'fly_carried':{carriedState(this,dt);break;}
+     case 'spawn':{""")
+
+# позы: полёт и оглушение важнее обычной позы состояния
+s.rep("""    const s=this.state,t=this.t,isHL=this.skin==='homelander';
+    switch(s){""",
+"""    const s=this.state,t=this.t,isHL=this.skin==='homelander';
+    if(this.flyPoseNow)return this.flyPoseNow();
+    if(s==='dizzy')return dizzyPose(this);
+    switch(s){""")
+
+# в воздухе парение не нужно: высоту держит сам полёт
+s.rep("""    }else if(['stagger_fall',""",
+"""    }else if(['fly_start','fly_climb','fly_cruise','fly_hover','fly_laser','fly_dive','fly_slam','fly_grab','fly_carry','fly_hit','fly_land','fly_carried','stagger_fall',""")
+
+# плащ: на малой скорости висит вниз, на большой уносится назад
+s.rep("bx*(180+wave*190)*fk", "bx*(70+wave*170)*fk*(.4+fastK*1.35)")
+s.rep("by*(140+wave*190)*fk", "by*(55+wave*150)*fk*(.4+fastK*1.35)")
+
+# высоту полёта ведёт flightState, а не общая гравитация
+s.rep("""    if(!['ragdoll','spawn','lamp_hang'].includes(this.state)&&(this.y>0||this.vy>0)){""",
+"""    if(!['ragdoll','spawn','lamp_hang','fly_start','fly_climb','fly_cruise','fly_hover',
+      'fly_laser','fly_dive','fly_slam','fly_grab','fly_carry','fly_hit','fly_land'].includes(this.state)&&(this.y>0||this.vy>0)){""")
+
+# снизу по летящему не попасть: разница высот больше вытянутой руки — мимо
+s.rep("""  takeHit(att,a,point){
+    if(areAllies(this,att))return;""",
+"""  takeHit(att,a,point){
+    if(areAllies(this,att))return;
+    if(a.laser!==true&&this.y-(att.y||0)>96)return;""")
+
+# оглушённого бьют больнее
+s.rep("this.hp=Math.max(0,this.hp-a.dmg);",
+      "this.hp=Math.max(0,this.hp-a.dmg*(this.state==='dizzy'?COMBAT_TUNING.dazeDamageMul:1));")
+
+# серия попаданий и тяжёлый удар в голову
+s.rep("""    else{
+      this.state='hit';this.st=0;this.stunT=a.stun;this.hitZone=a.zone==='head'?'head':'body';this.vx=att.dir*a.kb;this.invT=0;
+      if(a.pull)this.x=clamp(att.x+att.dir*a.pull,this.minX,this.maxX);
+    }""",
+"""    else{
+      this.state='hit';this.st=0;this.stunT=a.stun;this.hitZone=a.zone==='head'?'head':'body';this.vx=att.dir*a.kb;this.invT=0;
+      if(a.pull)this.x=clamp(att.x+att.dir*a.pull,this.minX,this.maxX);
+      this.lastAttacker=att;
+      if(!a.dazeSuppress){
+        this.hitStreak=(this.hitStreak||0)+1;this.hitStreakT=COMBAT_TUNING.dazeWindow;
+        if(a.zone==='head'&&a.pw>=.9&&Math.random()<COMBAT_TUNING.heavyHeadDaze)
+          this.dazeQueued=Math.max(this.dazeQueued||0,rnd(COMBAT_TUNING.dazeMin,COMBAT_TUNING.dazeMax));
+      }
+    }""")
+
+# баланс ударов: слабее урон, длиннее оглушение — обмен читается
+s.rep("reach:112,dmg:5,zone:'head',pw:.4,stun:.34", "reach:112,dmg:4,zone:'head',pw:.4,stun:.44")
+s.rep("reach:116,dmg:6,zone:'head',pw:.55,stun:.4", "reach:116,dmg:6,zone:'head',pw:.55,stun:.52")
+s.rep("reach:104,dmg:7,zone:'torso',pw:.68,stun:.5", "reach:104,dmg:8,zone:'torso',pw:.68,stun:.64")
+s.rep("reach:108,dmg:11,zone:'head',pw:1", "reach:108,dmg:13,zone:'head',pw:1")
+# пауза между ударами ИИ чуть короче — бой не превращается в перестрелку паузами
+s.rep("c.punch=true;\n      this.attackWait=rnd(.72,1.05);", "c.punch=true;\n      this.attackWait=rnd(.6,.95);")
+
 # 14. добивание головы было только у биты
 s.rep("""    if(this.hp<=0){
       const headFinish=isLucilleAttack(att,a)&&a.zone==='head';
@@ -277,7 +357,7 @@ s.rep("""    if(this.hp<=0){
 s.L += ['', '/* ============================ EXPORTS ДЛЯ ИГРОВОГО СЛОЯ ============================ */',
         'export { Fighter, FX, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,',
         '  drawFighterBody, drawFighterFrontArm, drawFighterHead, drawFighterShadow,',
-        '  drawReflectedFighter, fighterStillFalling, newWounds, computeRig };', '']
+        '  drawReflectedFighter, fighterStillFalling, newWounds, computeRig, bodyHit, injure };', '']
 
 open(OUT,'w',encoding='utf-8').write('\n'.join(s.L))
 print('written', len(s.L), 'lines')

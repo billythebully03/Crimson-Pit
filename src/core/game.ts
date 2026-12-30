@@ -8,11 +8,14 @@
 import {
   Fighter, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,
   drawFighterBody, drawFighterFrontArm, drawFighterHead, drawFighterShadow,
-  drawReflectedFighter, fighterStillFalling, FX, newWounds,
+  drawReflectedFighter, fighterStillFalling, FX, newWounds, bodyHit, injure,
 } from './engine';
 import { Game } from './world';
 import { drawArena, ARENA_EDGE, ARENA_GROUND } from './arena';
 import { SKIN_META, SKINS } from './characters';
+import { drawFlightFX, resetFlight, updateFlyerAI, isFlying } from './flyer';
+import { classOf } from './classes';
+import { CHARACTER_STATS } from './PibsPhy6/WeightPhysic';
 import { drawWheelchairBack, drawWheelchairFront } from './wheelchair';
 
 const BODY_PIXEL = 3, HEAD_PIXEL = 1.5, WORLD_RENDER_SCALE = 1.5;
@@ -47,8 +50,13 @@ Object.assign(Game, {
     this.droppedBats = []; this.cars = []; this.pendingCalls = []; this.special = null;
     this.time = 0; this.paused = false; this.koCount = 0;
     this.shake = 0; this.shakeSources = []; this.hs = 0; this.ts = 1; this.tsT = 0;
+    this.dust = [];
     this.fx = new FX();
     this.fx.floorY = this.gy;
+    // луч лазера проверяет тела тем же тестом, что и старый eye-laser
+    this.bodyHit = bodyHit;
+    // трещины и наклейки на карте убраны: сцена остаётся чистой
+    this.fx.crack = () => {};
     this.dc = document.createElement('canvas');
     this.dctx = this.dc.getContext('2d');
     this.resize();
@@ -143,6 +151,10 @@ Object.assign(Game, {
     });
     // Боевого союза вне семьи нет: друзья пустые, врагами считаются все.
     f.friends = new Set();
+    f.fighterClass = classOf(skin);
+    f.maxHp = CHARACTER_STATS[skin]?.hp ?? 100;
+    f.hitStreak = 0; f.hitStreakT = 0; f.dazeQueued = 0; f.dazeDur = 0;
+    resetFlight(f);
     f.spawn(.05);
     this.fighters.push(f);
     const dead = this.fighters.filter(g => g.hp <= 0);
@@ -171,6 +183,7 @@ Object.assign(Game, {
     for (const key of ['sm', 'sp', 'gibs', 'fl', 'rg', 'marks']) this.fx[key] = [];
     this.bloodVersion = -1;
     this.shake = 0; this.shakeSources = []; this.hs = 0; this.ts = 1; this.tsT = 0;
+    this.dust = [];
     this.dctx.save();
     this.dctx.setTransform(1, 0, 0, 1, 0, 0);
     this.dctx.clearRect(0, 0, this.dc.width, this.dc.height);
@@ -178,25 +191,76 @@ Object.assign(Game, {
   },
 
   // ------------------------------------------------------------------ эффекты
-  shakeAt(power, x, y) {
-    if (!(power > 0) || !Number.isFinite(x) || !Number.isFinite(y)) return;
-    this.shakeSources.push({ power, x, y });
-    if (this.shakeSources.length > 64) this.shakeSources.shift();
-    this.updateShake(0);
+  /* Тряска из игры убрана: кадр стоит ровно, удары читаются по телам,
+     крови и пыли, а не по болтанке камеры. Метод оставлен пустым, потому
+     что его зовут десятки мест в боевом ядре. */
+  shakeAt() {},
+  updateShake() {},
+
+  /* Пыль: облака от толчка, слэма и падений. Держим её отдельными
+     частицами, а не в общем слое эффектов: так проще управлять размером,
+     плотностью и тем, как она садится на пол. */
+  dust: [],
+
+  dustBurst(x, y, strength = 1, bias = 0) {
+    const n = Math.round(7 + 11 * strength);
+    for (let i = 0; i < n; i += 1) {
+      const side = Math.random() < .5 ? 1 : -1;
+      this.dust.push({
+        x: x + rnd(-24, 24),
+        y: y - rnd(0, 16),
+        vx: side * rnd(40, 250) * strength + bias * rnd(30, 180),
+        vy: -rnd(10, 130) * strength,
+        r: rnd(7, 17) * (.6 + strength * .6),
+        grow: rnd(34, 88) * strength,
+        life: rnd(.45, 1.15),
+        max: 1.15,
+        a: rnd(.2, .4),
+      });
+    }
+    if (this.dust.length > 260) this.dust.splice(0, this.dust.length - 260);
   },
 
-  updateShake(dt) {
-    const cx = this.W / 2, cy = 270;
-    const radius = 480, decay = Math.exp(-Math.max(0, dt) * 9);
-    let strongest = 0;
-    for (const source of this.shakeSources) {
-      source.power *= decay;
-      const distance = Math.hypot(source.x - cx, source.y - cy);
-      const falloff = ease(clamp((radius - distance) / (radius * .65), 0, 1));
-      strongest = Math.max(strongest, source.power * falloff);
+  updateDust(dt) {
+    if (!this.dust.length) return;
+    for (const p of this.dust) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 150 * dt;
+      p.vx *= Math.exp(-dt * 2.1);
+      p.r += p.grow * dt;
+      p.life -= dt;
     }
-    this.shakeSources = this.shakeSources.filter(source => source.power > .3);
-    this.shake = strongest;
+    this.dust = this.dust.filter(p => p.life > 0);
+  },
+
+  drawDust(ctx) {
+    if (!this.dust.length) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    for (const p of this.dust) {
+      const k = clamp(p.life / p.max, 0, 1);
+      // мягкое облако: ядро плотнее, к краю растворяется
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+      g.addColorStop(0, `rgba(214,214,214,${p.a * k})`);
+      g.addColorStop(.55, `rgba(198,198,200,${p.a * k * .55})`);
+      g.addColorStop(1, 'rgba(180,180,182,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  },
+
+  /* Ожог от луча: раны по сегменту + искры в точке попадания. */
+  hurt(vic, pw, mark, point) {
+    if (!vic || vic.hp <= 0) return;
+    if (mark) injure(vic, 'limb', pw, mark);
+    if (point && this.fx) {
+      this.fx.spark(point.x, point.y, 2);
+      if (Math.random() < .5) this.fx.blood(point.x, point.y, vic.dir, 1, .25, vic.gy);
+    }
   },
 
   hitFX(att, vic, a, x, y) {
@@ -219,9 +283,10 @@ Object.assign(Game, {
     } else {
       if (delayed) v.startStagger();
       else v.toRagdoll(att.dir * (a.lvx || 320) * 1.15, (a.lvy || 520) + 150);
+      // Тело отлетает от того, кто добил: чем тяжелее удар, тем дальше.
+      if (v.rag && a.launch !== false) v.rag.launch(att.dir * (a.lvx || 320) * 1.15, (a.lvy || 520) * .9);
       if (!a.noBlood) this.fx.blood(v.x, v.gy - v.y - 125, att.dir, 16, .72, v.gy);
     }
-    this.ts = .32; this.tsT = .95;
     const impact = v.rig?.pel || { x: v.x, y: v.gy - v.y - 85 };
     this.shakeAt(15, impact.x, impact.y);
   },
@@ -259,7 +324,15 @@ Object.assign(Game, {
         opp = this.findBestOpponent(f);
         const visible = this.fighters.filter(o => o === f ||
           (!areAllies(f, o) && (!f.onBridge || canSeeFighter(f, o))));
-        f.autopilot.update(dt, f, opp, visible);
+        const airborne = isFlying(f);
+        if (f.state === 'dizzy') {
+          const c = f.ctrl;
+          c.mx = 0; c.punch = false; c.run = false; c.jump = false; c.hop = false; c.crouch = false;
+        } else if (updateFlyerAI(f, dt, opp, visible)) {
+          // полёт ведёт себя сам
+        } else if (!airborne) {
+          f.autopilot.update(dt, f, opp, visible);
+        }
       } else {
         const c = f.ctrl;
         c.mx = 0; c.jump = false; c.punch = false; c.run = false;
@@ -301,6 +374,7 @@ Object.assign(Game, {
     for (const f of separated) f.buildRig(0);
 
     this.fx.update(dt);
+    this.updateDust(dt);
     this.updateShake(0);
   },
 
@@ -336,12 +410,6 @@ Object.assign(Game, {
       blood.drawReflections(this.reflectionLayer.ctx, this.fighters, this.time,
         this.puddleMaskLayer.canvas, drawReflectedFighter);
       ctx.save(); ctx.globalAlpha = .16; ctx.drawImage(this.reflectionLayer.canvas, 0, 0, W, H); ctx.restore();
-    }
-    // следы ударов по карте (трещины, ожоги)
-    if (this.fx.marks.length) {
-      clearPixelLayer(this.markLayer);
-      this.fx.drawMarks(this.markLayer.ctx);
-      ctx.drawImage(this.markLayer.canvas, 0, 0, W, H);
     }
 
     const dependent = f => ['choked', 'counter_carried'].includes(f.state) || !!f.assistedBy;
@@ -380,7 +448,6 @@ Object.assign(Game, {
         ctx.drawImage(layer.canvas, 0, 0, W, H);
       };
 
-      paintLayer(this.batLayer, q => drawFighterShadow(q, f), false);
       paintLayer(this.bodyLayer, q => {
         if (f.chair?.attached) drawWheelchairBack(q, f.chair);
         drawFighterBody(q, f);
@@ -397,6 +464,12 @@ Object.assign(Game, {
         paintLayer(this.frontLayer, q => drawFighterFrontArm(q, f.chokeTarget), false);
       }
     }
+
+    // пыль от толчков, слэмов и падений
+    this.drawDust(ctx);
+
+    // лазер из глаз: луч и свечение рисуются поверх тел
+    for (const f of this.fighters) if (f.flight) drawFlightFX(ctx, f);
 
     // эффекты, кровь в воздухе, звёздочки после нокдауна
     clearPixelLayer(this.fxLayer);

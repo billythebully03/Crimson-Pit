@@ -21,6 +21,9 @@ import { TIE_N, TIE_SEG, CAPE_N, CAPE_SEG } from './PibsPhy6/ClothPhysic';
 import { RK } from './PibsPhy6/BodyPhysic';
 import { laserCutGeometry, splitArticulated, updateArticulated } from './severed';
 import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
+import { COMBAT_TUNING } from './classes';
+import { postHitTick, dizzyState, dizzyPose } from './combat';
+import { flightTick, flightState, flightPose, carriedState, isFlying } from './flyer';
 import { createBrain, roomFor } from './brains';
 import { Game } from './world';
 
@@ -541,13 +544,13 @@ const KNE_S={tl:26,px:8,hd:20,a1:62,e1:42,c1:0,a2:58,e2:48,c2:0,f1x:34,f1h:48,fa
 const UPR_S={H:90,tl:-8,px:14,a2:135,e2:22,a1:30,e1:130,f1x:30,f2x:-20,f2h:8,fa2:50,hd:-10,mo:.8};
 const AIR_S=Object.assign({},AIRL,{tl:28,a1:75,e1:-6,a2:20,e2:130,hd:14,mo:.5});
 const ATK=[
-{n:'jab',dur:.38,hs:.11,he:.2,cancel:.22,reach:112,dmg:5,zone:'head',pw:.4,stun:.34,kb:95,fist:'N',lt:.07,lunge:215,y:[94,198],
+{n:'jab',dur:.38,hs:.11,he:.2,cancel:.22,reach:112,dmg:4,zone:'head',pw:.4,stun:.44,kb:95,fist:'N',lt:.07,lunge:215,y:[94,198],
   kf:KF([[0,{}],[.07,{tl:4,px:-5,a1:22,e1:135,f1x:20}],[.12,JAB_S],[.2,JAB_S],[.38,{}]])},
-{n:'cross',dur:.44,hs:.14,he:.23,cancel:.25,reach:116,dmg:6,zone:'head',pw:.55,stun:.4,kb:125,fist:'F',lt:.09,lunge:235,y:[94,198],
+{n:'cross',dur:.44,hs:.14,he:.23,cancel:.25,reach:116,dmg:6,zone:'head',pw:.55,stun:.52,kb:125,fist:'F',lt:.09,lunge:235,y:[94,198],
   kf:KF([[0,{}],[.08,{tl:2,px:-8,a2:-8,e2:100,a1:42,e1:112,f2x:-27,hd:0}],[.15,CRS_S],[.24,CRS_S],[.44,{}]])},
-{n:'knee',dur:.52,hs:.17,he:.27,cancel:.3,reach:104,dmg:7,zone:'torso',pw:.68,stun:.5,kb:35,pull:66,fist:null,lt:.05,lunge:265,y:[54,154],
+{n:'knee',dur:.52,hs:.17,he:.27,cancel:.3,reach:104,dmg:8,zone:'torso',pw:.68,stun:.64,kb:35,pull:66,fist:null,lt:.05,lunge:265,y:[54,154],
   kf:KF([[0,{}],[.1,{tl:12,px:-6,a1:75,e1:55,c1:0,a2:65,e2:60,c2:0,f1x:20,f1h:18,hd:8}],[.19,KNE_S],[.29,KNE_S],[.52,{}]])},
-{n:'upper',dur:.68,hs:.21,he:.32,cancel:9,reach:108,dmg:11,zone:'head',pw:1,launch:true,lvx:285,lvy:700,fist:'F',lt:.1,lunge:210,y:[64,220],
+{n:'upper',dur:.68,hs:.21,he:.32,cancel:9,reach:108,dmg:13,zone:'head',pw:1,launch:true,lvx:285,lvy:700,fist:'F',lt:.1,lunge:210,y:[64,220],
   kf:KF([[0,{}],[.13,{H:58,tl:22,px:-6,a2:-28,e2:30,a1:45,e1:110,f1x:28,f2x:-32,hd:12}],[.25,UPR_S],[.36,UPR_S],[.68,{}]])},
 {n:'air',air:true,dur:.4,hs:.12,he:.26,cancel:9,reach:108,dmg:6,zone:'head',pw:.5,stun:.35,kb:145,fist:'N',lt:.0,lunge:0,y:[20,150],
   kf:KF([[0,AIRL],[.08,Object.assign({},AIRL,{tl:12,a1:30,e1:110})],[.13,AIR_S],[.26,AIR_S],[.4,Object.assign({},AIRL,{tl:8})]])}
@@ -2904,6 +2907,7 @@ class Fighter{
   }
   takeHit(att,a,point){
     if(areAllies(this,att))return;
+    if(a.laser!==true&&this.y-(att.y||0)>96)return;
     // A guarded ordinary punch is absorbed in place. A blow that would launch
     // or knock out the defender breaks the guard and forces a short back-hop,
     // but cannot itself put the defender into a ragdoll or below one HP.
@@ -2926,7 +2930,7 @@ class Fighter{
     const wasStaggering=this.state==='push_stagger'||this.state==='stagger_fall';
     this.lampPullTarget=null;this.shoveTarget=null;this.duckTarget=null;this.rollTarget=null;this.bodyJump=false;
     this.breakChoke();this.breakAssist();this.boxing=false;
-    this.hp=Math.max(0,this.hp-a.dmg);
+    this.hp=Math.max(0,this.hp-a.dmg*(this.state==='dizzy'?COMBAT_TUNING.dazeDamageMul:1));
     const impact=point&&typeof point.x==='number'?point:null;
     const px=impact?impact.x:this.x-att.dir*10;
     const py=impact?impact.y:this.gy-this.y-(a.zone==='head'?166:a.zone==='torso'?122:38);
@@ -2962,6 +2966,12 @@ class Fighter{
     else{
       this.state='hit';this.st=0;this.stunT=a.stun;this.hitZone=a.zone==='head'?'head':'body';this.vx=att.dir*a.kb;this.invT=0;
       if(a.pull)this.x=clamp(att.x+att.dir*a.pull,this.minX,this.maxX);
+      this.lastAttacker=att;
+      if(!a.dazeSuppress){
+        this.hitStreak=(this.hitStreak||0)+1;this.hitStreakT=COMBAT_TUNING.dazeWindow;
+        if(a.zone==='head'&&a.pw>=.9&&Math.random()<COMBAT_TUNING.heavyHeadDaze)
+          this.dazeQueued=Math.max(this.dazeQueued||0,rnd(COMBAT_TUNING.dazeMin,COMBAT_TUNING.dazeMax));
+      }
     }
   }
   toRagdoll(vx,vy,gentle=false){
@@ -3088,8 +3098,8 @@ class Fighter{
       q.px=q.x;q.py=q.y;
       const wave=(Math.sin(T*5.1-i*.85+this.seed)*.7+Math.sin(T*9.6-i*1.35)*.3)*(1+fastK*1.2);
       const dragX=-this.vx*(1.4+fk*1.9), dragY=-this.vy*.8;
-      q.x+=vx+(-ax*.35*fk+dragX+bx*(180+wave*190)*fk)*dt2;
-      q.y+=vy+(grav-ay*.2*fk+dragY+by*(140+wave*190)*fk)*dt2;
+      q.x+=vx+(-ax*.35*fk+dragX+bx*(70+wave*170)*fk*(.4+fastK*1.35))*dt2;
+      q.y+=vy+(grav-ay*.2*fk+dragY+by*(55+wave*150)*fk*(.4+fastK*1.35))*dt2;
     }
     for(let it=0;it<5;it++){
       for(let i=0;i<CAPE_N;i++){
@@ -3118,6 +3128,7 @@ class Fighter{
   }
   update(dt,targetOpp,allFighters){
     this.t+=dt;this.st+=dt;const c=this.ctrl;
+    postHitTick(this,dt);flightTick(this,dt,targetOpp,allFighters);
     if(this.skin==='hector'&&targetOpp&&targetOpp.hp>0)this.specialCombatT+=dt;
     const isHL=this.skin==='homelander';
     this.peaceful=this.hp>0&&!targetOpp;
@@ -3136,7 +3147,8 @@ class Fighter{
     if(this.state!=='attack')this.comboT+=dt;
     if(this.burns.length){for(const b of this.burns)b.life-=dt;this.burns=this.burns.filter(b=>b.life>0);}
     for(const b of this.bloodStains)b.age+=dt;
-    if(!['ragdoll','spawn','lamp_hang'].includes(this.state)&&(this.y>0||this.vy>0)){
+    if(!['ragdoll','spawn','lamp_hang','fly_start','fly_climb','fly_cruise','fly_hover',
+      'fly_laser','fly_dive','fly_slam','fly_grab','fly_carry','fly_hit','fly_land'].includes(this.state)&&(this.y>0||this.vy>0)){
       if(this.gy===Game.gy)this.fallPeak=Math.max(this.fallPeak,this.y);
       this.vy-=2200*dt;this.y+=this.vy*dt;
       if(this.y<=0){const im=-this.vy;this.y=0;this.vy=0;this.onLand(im);}
@@ -3152,6 +3164,11 @@ class Fighter{
       this.buildRig(0);this.toRagdoll(this.vx,this.vy);
     }
     switch(this.state){
+     case 'dizzy':{dizzyState(this,dt);break;}
+     case 'fly_start':case 'fly_climb':case 'fly_cruise':case 'fly_hover':case 'fly_laser':
+     case 'fly_dive':case 'fly_slam':case 'fly_grab':case 'fly_carry':case 'fly_hit':
+     case 'fly_land':{flightState(this,dt,targetOpp,allFighters);break;}
+     case 'fly_carried':{carriedState(this,dt);break;}
      case 'spawn':{
       this.spT-=dt;
       if(this.sp===0){if(this.spT<=0){this.sp=1;this.visible=true;this.y=this.spawnY;this.vy=0;Snd.spawn();}}
@@ -3587,7 +3604,7 @@ class Fighter{
       this.hoverY=0;
     }else if(this.state==='spawn'){
       this.hoverY=this.sp<3?0:HL_HOVER*ease(clamp(1-this.spT/.45,0,1));
-    }else if(['stagger_fall','push_stagger','shove','lamp_jump','lamp_hang','lamp_pull','tactical_roll','standing_dropkick','sit_enter','social_sit','sit_exit','bath_enter','social_bath','bath_exit','prop_pickup','radio_use','social_broadcast','social_listen','social_dance','social_chat'].includes(this.state)){
+    }else if(['fly_start','fly_climb','fly_cruise','fly_hover','fly_laser','fly_dive','fly_slam','fly_grab','fly_carry','fly_hit','fly_land','fly_carried','stagger_fall','push_stagger','shove','lamp_jump','lamp_hang','lamp_pull','tactical_roll','standing_dropkick','sit_enter','social_sit','sit_exit','bath_enter','social_bath','bath_exit','prop_pickup','radio_use','social_broadcast','social_listen','social_dance','social_chat'].includes(this.state)){
       this.hoverY=0;
     }else if(this.state==='getup'){
       const poseTime=this.st*GETUP_DUR/(this.fastGetup?FAST_GETUP_RECOVERY:GETUP_RECOVERY);
@@ -3689,6 +3706,8 @@ class Fighter{
   }
   targetPose(){
     const s=this.state,t=this.t,isHL=this.skin==='homelander';
+    if(this.flyPoseNow)return this.flyPoseNow();
+    if(s==='dizzy')return dizzyPose(this);
     switch(s){
      case 'spawn':{
       if(this.sp<3){const p=Object.assign({},T_POSE);if(this.sp===2){p.H+=Math.sin(this.st*38)*1.2*(this.spT/.55);p.tl+=Math.sin(this.st*30)*2*(this.spT/.55);}p.ey=0;return p;}
@@ -4497,7 +4516,7 @@ class AutoCombat{
         this.attackWait=rnd(.95,1.25);return;
       }
       c.punch=true;
-      this.attackWait=rnd(.72,1.05);
+      this.attackWait=rnd(.6,.95);
     }
   }
 }
@@ -4584,4 +4603,4 @@ function canSeeFighter(observer,other){
 /* ============================ EXPORTS ДЛЯ ИГРОВОГО СЛОЯ ============================ */
 export { Fighter, FX, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,
   drawFighterBody, drawFighterFrontArm, drawFighterHead, drawFighterShadow,
-  drawReflectedFighter, fighterStillFalling, newWounds, computeRig };
+  drawReflectedFighter, fighterStillFalling, newWounds, computeRig, bodyHit, injure };
