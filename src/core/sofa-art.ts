@@ -107,23 +107,30 @@ function soft(g, x, y, w, h, o = {}) {
     // свет слева: левый край на тон светлее, правый на тон темнее
     const side = lx < .34 ? 1.7 : lx > .74 ? -1.2 : 0;
     const lip = (lx < .34 ? 8 : 7);
+    /*  Лицо подушки — не один тон, а три полосы: под кантом светлее, к низу
+     *  темнее. Полосы широкие (по десять-пятнадцать пикселей), поэтому это
+     *  читается объёмом, а не растяжкой. */
+    const faceH = Math.max(1, b - t - cap);
     for (let j = t; j <= b; j += 1) {
       const d = j - t, fromB = b - j;
-      let lev = base + side;
+      let lev;
       if (d === 0) lev = lip;                       // сама кромка — под кант
-      else if (d <= 2) lev += 2.2;                  // верхняя плоскость
-      else if (d <= cap) lev += 1.1;
-      if (fromB <= 1) lev -= 2.2;                   // низ в тени
-      else if (fromB <= 4) lev -= 1.2;
+      else if (d === 1) lev = 7.2;
+      else if (d <= cap) lev = base + side + 1.9;   // верхняя плоскость
+      else {
+        const u = (d - cap) / faceH;
+        lev = base + side + .9 - 2.5 * u;           // лицо: свет → тень
+      }
+      if (fromB <= 1) lev -= 1.6;                   // низ в тени
+      else if (fromB <= 3) lev -= .7;
       px(g, x + i, j, lev);
     }
     /*  Кант: светлая кромка по верху и тёмная щель под ней. Яркость кромки
      *  падает от источника света влево-вправо — иначе диван обведён ровной
      *  светлой линией и читается наклейкой. */
     const fall = clamp((lx - .18) / .62, 0, 1);
-    px(g, x + i, t, lip - 2.6 * fall);
-    px(g, x + i, t + 1, 7.4 - 2.4 * fall);
-    px(g, x + i, t + cap, 3.4 - 1.2 * fall);
+    px(g, x + i, t, lip - 2.4 * fall);
+    px(g, x + i, t + cap, 3.6 - 1.1 * fall);
   }
   // блик по макушке — короткий, только с освещённой стороны
   const gx0 = Math.round(w * .12), gx1 = Math.round(w * .34);

@@ -14,14 +14,31 @@ export function drawArena(ctx, W, H, ground = ARENA_GROUND) {
   ctx.globalCompositeOperation = 'source-over';
   ctx.imageSmoothingEnabled = false;
 
-  // серый фон, как в PP
+  /*  Серый фон, как в PP. Ровный серый — это правильно для читаемости, но
+   *  кадр от него плоский: верх чуть темнее, к полу светлее, по краям мягкая
+   *  виньетка. Разница в четыре процента — глаз читает глубину, силуэты не
+   *  страдают. */
   ctx.fillStyle = '#878787';
   ctx.fillRect(0, 0, W, H);
+  const wall = ctx.createLinearGradient(0, 0, 0, ground);
+  wall.addColorStop(0, 'rgba(0,0,0,0.055)');
+  wall.addColorStop(.55, 'rgba(255,255,255,0.018)');
+  wall.addColorStop(1, 'rgba(0,0,0,0.03)');
+  ctx.fillStyle = wall;
+  ctx.fillRect(0, 0, W, ground);
+
+  // виньетка: внимание к центру сцены
+  const vig = ctx.createRadialGradient(W * .5, ground * .62, Math.min(W, H) * .22,
+    W * .5, ground * .62, Math.max(W, H) * .78);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(0,0,0,0.10)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, W, ground);
 
   // чуть более тёмная полоса у самого пола — чтобы силуэты читались
   const shade = ctx.createLinearGradient(0, ground - 120, 0, ground);
   shade.addColorStop(0, 'rgba(0,0,0,0)');
-  shade.addColorStop(1, 'rgba(0,0,0,0.06)');
+  shade.addColorStop(1, 'rgba(0,0,0,0.08)');
   ctx.fillStyle = shade;
   ctx.fillRect(0, ground - 120, W, 120);
 
