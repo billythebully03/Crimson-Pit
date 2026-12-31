@@ -515,6 +515,9 @@ Object.assign(Game, {
     this.rebuildFloorIfNeeded();
     if (this.floorMat) ctx.drawImage(this.floorMat, 0, this.floorTop, W, H - this.floorTop);
 
+    // выжженные лазером пятна лежат на полу: они коптятся и обугливаются
+    this.fx.drawMarks(ctx);
+
     const dependent = f => ['choked', 'counter_carried'].includes(f.state) || !!f.assistedBy;
     const baseOrder = [...this.fighters.filter(f => f.hp <= 0),
       ...this.fighters.filter(f => f.hp > 0 && !dependent(f)),
@@ -586,6 +589,7 @@ Object.assign(Game, {
 
     // эффекты, кровь в воздухе, звёздочки после нокдауна
     clearPixelLayer(this.fxLayer);
+    this.fx.drawLaserSparks(this.fxLayer.ctx);
     this.fx.draw(this.fxLayer.ctx);
     ctx.drawImage(this.fxLayer.canvas, 0, 0, W, H);
 

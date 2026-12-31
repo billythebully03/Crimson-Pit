@@ -27,6 +27,7 @@
  *  доигран на 90 %, способность сгорает и ничего не происходит.
  */
 import { Game } from './world';
+import { bodyHit } from './engine';
 import { SOFA_W, SOFA_H, SEAT, buildSofaArt } from './sofa-art';
 import { MUG_W, MUG_H, MUG_PAL, MUG_DATA } from './mug-sprite';
 
@@ -47,6 +48,32 @@ const M = { reach: .28, aim: .26, snap: .10 };
 const MUG_RELEASE = M.reach + M.aim;
 const MUG_GESTURE = MUG_RELEASE + M.snap;
 
+/*  Лазер из глаз. Направление выбирается один раз, в момент выстрела: луч
+ *  не привязан к цели и не доводится за ней. Промах — это промах, а не
+ *  сломанная способность.
+ *
+ *  Держит он его не дольше четырёх секунд и сам решает, когда отпустить:
+ *  кончилась цель, враг подошёл вплотную, его самого достали. */
+const LASER = {
+  charge: .55,          // застывает, выгибает корпус, руки за спину
+  max: 4,               // предел непрерывного луча
+  tail: .28,            // короткий хвост, пока гаснет линия
+  dps: 30,              // урон в секунду, пока луч держит тело
+  step: 7,              // шаг трассировки
+  reach: 1500,
+  burnEvery: .12,       // как часто ставится ожог на теле
+  scorchEvery: .06,     // как часто выжигается пол
+};
+
+/*  Облёт: присел, оттолкнулся, ушёл за верхний край кадра, вернулся сверху. */
+const SLAM = {
+  gesture: .46,         // присед и замах руками
+  rise: 1600,           // начальная скорость вверх
+  land: .42,            // сколько держится поза приземления
+  radius: 118,          // по кому достаёт удар о землю
+  cd: 12,
+};
+
 /*  Урон способностей идёт через класс бойца: у фокусника он ниже. */
 const dmgOf = (f, base) => Math.max(1, Math.round(base * (f && f.dmgMul ? f.dmgMul() : 1)));
 const MUG_G = 900;               // тяжесть для кружки, единиц/с²
@@ -62,6 +89,15 @@ export const ABILITY_TABLE = {
   jane: [
     { id: 'mug', name: 'Кружка кофе', cooldown: 7, minRange: 110, maxRange: 360, gesture: MUG_GESTURE },
     { id: 'sofa', name: 'Любимый диван', cooldown: 16, minRange: 170, maxRange: 520, gesture: GESTURE },
+  ],
+  /*  Хоумлендер. Лазер — оружие дистанции: он не наводится на цель, а бьёт
+   *  по выбранному один раз направлению, поэтому стрелять выгодно издалека и
+   *  по тому, кто не ждёт. Облёт — наоборот, ближний: уход в небо и падение
+   *  сверху на то место, где враг стоял. */
+  homelander: [
+    { id: 'slam', name: 'Облёт', cooldown: SLAM.cd, minRange: 80, maxRange: 660, gesture: SLAM.gesture, melee: true },
+    { id: 'laser', name: 'Лазер из глаз', cooldown: 22, minRange: 210, maxRange: 620,
+      gesture: LASER.charge, ranged: true },
   ],
 };
 
@@ -105,7 +141,13 @@ export function pickAbility(f, v) {
 // Пока идёт жест, боец не дерётся: он ведёт аттачмент.
 export function abilityBusy(f) {
   const c = castOf(f);
-  return !!c && c.t < (c.def.gesture || GESTURE);
+  if (!c) return false;
+  //  Луч и полёт — это тоже «занят»: пока он держит взгляд или летит, ИИ
+  //  бойца не должен ни идти, ни бить.
+  if (c.id === 'laser' && c.phase !== 'tail') return true;
+  if (c.id === 'slam' && c.phase === 'crouch') return true;
+  if (c.id === 'slam' && c.phase === 'air') return true;
+  return c.t < (c.def.gesture || GESTURE);
 }
 
 /*  Джейн может звать способность, если она на ногах, не в захвате и не
@@ -141,7 +183,11 @@ export function castAbility(f, v, forceId) {
     id: def.id, def, caster: f, victim: v, dir: v.x >= f.x ? 1 : -1, t: 0,
     hp0: f.hp, done: false,
   };
-  if (def.id === 'sofa') startSofa(c); else startMug(c);
+  if (def.id === 'sofa') startSofa(c);
+  else if (def.id === 'mug') startMug(c);
+  else if (def.id === 'laser') startLaser(c);
+  else if (def.id === 'slam') startSlam(c);
+  else return false;
   Game.abilities.push(c);
   cds(f)[def.id] = def.cooldown;
   f.abilityCD = 1.1;
@@ -218,7 +264,7 @@ function landSofa(c) {
    *  (264 px) плюс тело: кто стоит в этой полосе, тот и получает. Урон падает
    *  от центра к краю, отброс — тоже: по центру отшвыривает, на краю только
    *  задевает. */
-  const R = 150;
+  const R = 124;
   const caught = [];
   for (const w of Game.fighters) {
     if (!w || w === c.caster || w.hp <= 0 || w.hideBody) continue;
@@ -244,8 +290,8 @@ function landSofa(c) {
   for (const { v, d } of caught) {
     const falloff = clamp(1 - d / R, 0, 1);
     const away = (v.x - cx >= 0 ? 1 : -1) || c.dir;
-    // 27 в центре сиденья, ~14 у самого края полосы
-    const dmg = dmgOf(c.caster, 14 + 13 * Math.pow(falloff, .75));
+    // 25 в центре сиденья, 13 у самого края полосы
+    const dmg = dmgOf(c.caster, 13 + 12 * Math.pow(falloff, .75));
     v.hp = Math.max(0, v.hp - dmg);
     Game.fx.blood(v.x, v.gy - 92, away, 5 + Math.round(3 * falloff), .4, v.gy);
     if (v.hp <= 0) {
@@ -256,9 +302,14 @@ function landSofa(c) {
       continue;
     }
     v.breakChoke(); v.breakAssist();
-    // Отбрасывает в сторону и вверх: в движке положительная vy — это вверх.
-    v.toRagdoll(away * (360 + 190 * falloff), 260 + 110 * falloff);
-    Game.dustBurst(v.x, v.gy, .3 + .1 * falloff, away * .5);
+    if (falloff > .34) {
+      // Центр сиденья сбивает с ног, край только задевает и шатает.
+      v.toRagdoll(away * (340 + 210 * falloff), 250 + 120 * falloff);
+      Game.dustBurst(v.x, v.gy, .3 + .1 * falloff, away * .5);
+    } else if (v.state !== 'ragdoll') {
+      v.state = 'hit'; v.st = 0; v.stunT = .42; v.hitZone = 'body';
+      v.vx = away * 95; v.invT = 0;
+    }
   }
   c.kind = kills ? 'kill' : 'knock';
 }
@@ -604,7 +655,11 @@ export function abilityTick(dt) {
     for (let i = list.length - 1; i >= 0; i -= 1) {
       const c = list[i];
       c.t += dt;
-      const res = c.id === 'sofa' ? sofaTick(c, dt) : mugTick(c, dt);
+      const res = c.id === 'sofa' ? sofaTick(c, dt)
+        : c.id === 'mug' ? mugTick(c, dt)
+        : c.id === 'laser' ? laserTick(c, dt)
+        : c.id === 'slam' ? slamTick(c, dt)
+        : 'done';
       if (res === 'cancel') { list.splice(i, 1); continue; }
       if (res === 'done' || c.t > 30) { list.splice(i, 1); continue; }
     }
@@ -822,12 +877,411 @@ export function drawAbilitiesFront(g) {
   const mugs = (Game.abilities || []).filter(c => c.id === 'mug');
   const flying = mugs.some(c => c.proj);
   const held = mugs.some(c => !c.proj && !c.thrown && !mugBehindBody(c));
-  if (!flying && !held && !shards.length && !steam.length) return;
+  const lasers = (Game.abilities || []).filter(c => c.id === 'laser' && c.caster && c.phase !== 'tail');
+  if (!flying && !held && !shards.length && !steam.length && !lasers.length) return;
   paintLayer(g, q => {
     drawSteam(q);
     for (const c of mugs) { drawHeldMug(q, c, false); drawMug(q, c); }
     drawShards(q);
+    for (const c of lasers) drawLaserBeam(q, c);
   });
+}
+
+/*  Луч: три слоя пикселей — чад, огонь и белое ядро. Он дрожит, потому что
+ *  у живой оптики нет идеальной прямой, и упирается в то, во что попал:
+ *  в тело, в пол или в край арены. */
+function drawLaserBeam(g, c) {
+  const f = c.caster;
+  const R = f && f.rig;
+  if (!R) return;
+  const d = c.dir || 1;
+  const eye = { x: R.head.x + d * 6, y: R.head.y - 2 };
+  //  Заряд: глаза разгораются, пока он не выстрелил.
+  if (c.phase === 'charge') {
+    const k = clamp(c.t / LASER.charge, 0, 1);
+    const r = 1 + k * 3;
+    g.fillStyle = `rgba(255,140,30,${.35 + .5 * k})`;
+    g.fillRect(eye.x - r, eye.y - r, r * 2, r * 2);
+    g.fillStyle = `rgba(255,240,190,${.5 * k})`;
+    g.fillRect(eye.x - r * .5, eye.y - r * .5, r, r);
+    return;
+  }
+  const ray = c.ray;
+  if (!ray) return;
+  const len = Math.max(20, ray.len || 60);
+  const flick = .84 + Math.random() * .16;
+  const px = (v, sz) => Math.round(v - sz / 2);
+  const ang = Math.atan2(ray.dy, ray.dx);
+  //  Сплошная линия в три слоя: чад, огонь, белое ядро. Рисуется вдоль
+  //  луча, а не точками: прерывистая линия читалась как пунктир.
+  g.save();
+  g.translate(eye.x, eye.y);
+  g.rotate(ang);
+  g.globalAlpha = .42 * flick; g.fillStyle = '#d3310b'; g.fillRect(0, -4.5, len, 9);
+  g.globalAlpha = .9 * flick; g.fillStyle = '#ff8c1e'; g.fillRect(0, -2.5, len, 5);
+  g.globalAlpha = flick; g.fillStyle = '#fff4c8'; g.fillRect(0, -1, len, 2);
+  g.restore();
+  //  Живая дрожь: по кромке луча бегут искры, поэтому линия не выглядит
+  //  нарисованной линейкой.
+  for (let i = 0; i < 5; i += 1) {
+    const t = .15 + Math.random() * .8;
+    g.globalAlpha = .5 + Math.random() * .4;
+    g.fillStyle = Math.random() < .5 ? '#ffc857' : '#fff0b3';
+    g.fillRect(px(eye.x + ray.dx * len * t, 2), px(eye.y + ray.dy * len * t - 3, 2), 2, 2);
+  }
+  //  Точка попадания: вспышка и брызги.
+  const tip = ray.hit ? ray.hit : ray.end;
+  if (tip) {
+    const r = 8 + Math.random() * 4;
+    g.globalAlpha = .8 * flick;
+    g.fillStyle = '#ff9c2a';
+    g.fillRect(px(tip.x, r), px(tip.y, r), r, r);
+    g.fillStyle = '#ffe9a8';
+    g.fillRect(px(tip.x, r * .5), px(tip.y, r * .5), r * .5, r * .5);
+    g.globalAlpha = .55;
+    g.fillStyle = '#ff5a12';
+    for (let i = 0; i < 4; i += 1) {
+      const a = Math.random() * Math.PI * 2, rr = r * (.8 + Math.random() * .9);
+      g.fillRect(px(tip.x + Math.cos(a) * rr, 3), px(tip.y + Math.sin(a) * rr, 3), 3, 3);
+    }
+  }
+  g.globalAlpha = 1;
+}
+
+/*  ── Хоумлендер: лазер из глаз ─────────────────────────────────────────── */
+
+/*  Луч живёт сам. В момент выстрела выбирается угол один раз, и дальше это
+ *  просто геометрия: если цель успела уйти — луч прошёл мимо и выжег пол.
+ *  Поэтому способность и не «наводится»: доводить её до врага нечем. */
+function startLaser(c) {
+  const f = c.caster;
+  const v = c.victim;
+  c.gy = f.gy;
+  c.phase = 'charge';
+  c.beamT = 0;
+  c.acc = 0;
+  c.hitFor = 0;      // сколько луч уже держит хоть кого-то
+  c.missFor = 0;     // сколько не держит никого
+  c.burnT = 0; c.scorchT = 0; c.sparkT = 0;
+  c.onTarget = null;
+  c.ray = null;
+  const eyeY = f.rig ? f.rig.head.y - 2 : c.gy - 150;
+  const aimY = v.gy - v.y - 108;
+  const dx = Math.abs(v.x - f.x) + 1;
+  //  Разброс в четверть градуса: он не снайпер, а глаз — не прицел.
+  c.pitch = clamp(Math.atan2(aimY - eyeY, dx) + rnd(-.025, .025), -.6, .6);
+}
+
+/*  Куда смотрит луч и что на нём. Трассировка честная: те же капсулы тела,
+ *  по которым бьют руки, поэтому лежачего луч режет, а стоящего за телом —
+ *  нет. Кончается луч на полу или на краю арены. */
+function laserRay(c) {
+  const f = c.caster;
+  const R = f && f.rig;
+  if (!R) return null;
+  const d = c.dir;
+  // глаза: чуть впереди центра головы, на уровне лица
+  const eye = { x: R.head.x + d * 6, y: R.head.y - 2 };
+  const dx = d * Math.cos(c.pitch), dy = Math.sin(c.pitch);
+  for (let s = 10; s < LASER.reach; s += LASER.step) {
+    const px = eye.x + dx * s;
+    const py = eye.y + dy * s;
+    if (py >= c.gy - 1) return { eye, dx, dy, hit: null, end: { x: px, y: c.gy, surf: 'floor' }, len: s };
+    if (px < Game.minX - 40 || px > Game.maxX + 40) return { eye, dx, dy, hit: null, end: { x: px, y: py }, len: s };
+    for (const o of Game.fighters) {
+      if (!o || o === f || o.hp <= 0 || o.hideBody || o.gorePieces) continue;
+      if (bodyHit(o, px, py)) return { eye, dx, dy, hit: { f: o, x: px, y: py }, end: null, len: s };
+    }
+  }
+  return { eye, dx, dy, hit: null, end: { x: eye.x + dx * LASER.reach, y: eye.y + dy * LASER.reach }, len: LASER.reach };
+}
+
+/*  Пока идёт выстрел, он не идёт, не бьёт и не разворачивается: корпус
+ *  выгнут, руки за спиной, голова медленно ведёт по линии луча. */
+function freezeCaster(f, c) {
+  f.dir = c.dir;
+  f.ctrl.noFace = true;
+  f.ctrl.mx = 0; f.ctrl.run = false; f.ctrl.jump = false;
+  f.ctrl.hop = false; f.ctrl.crouch = false; f.ctrl.punch = false;
+  f.vx *= .4;
+  if (f.y <= 1.5) { f.vy = 0; f.y = 0; }
+}
+
+function laserTick(c, dt) {
+  const f = c.caster;
+  if (!f || f.hp <= 0 || !Game.fighters.includes(f)) return 'done';
+  freezeCaster(f, c);
+
+  if (c.phase === 'charge') {
+    //  Правило общее: пропустил удар до девяноста процентов жеста — способность
+    //  сгорела, и кулдаун не вернули.
+    if (interrupted(c) && c.t < c.def.gesture * .9) { cancel(c); return 'cancel'; }
+    if (c.t >= LASER.charge) {
+      c.phase = 'beam';
+      Game.dustBurst(f.x, f.gy, .2, 0);
+    }
+    return null;
+  }
+
+  if (c.phase === 'beam') {
+    c.beamT += dt;
+    const ray = laserRay(c);
+    c.ray = ray;
+    const v = ray && ray.hit ? ray.hit.f : null;
+
+    if (v) {
+      c.missFor = 0;
+      //  Урон идёт по секундам, а не рывками: тело держит луч.
+      c.acc += dmgOf(f, LASER.dps) * dt;
+      const n = Math.floor(c.acc);
+      if (n > 0) {
+        c.acc -= n;
+        v.hp = Math.max(0, v.hp - n);
+      }
+      //  Реакция: короткая отключка и толчок от луча. Луч не прибивает
+      //  намертво — враг пятится, и это его шанс выйти из линии.
+      if (v.hp > 0 && v.state !== 'ragdoll') {
+        if (v.state !== 'hit' || v.st > .26) {
+          v.state = 'hit'; v.st = 0; v.stunT = .34; v.hitZone = 'body';
+          v.vx = c.dir * 150; v.invT = 0;
+          v.lastAttacker = f; v.revengeOn = f; v.revengeT = 3.2;
+        }
+        v.vx = clamp(v.vx + c.dir * 55 * dt, -260, 260);
+      }
+      //  Ожог ставится там, где луч прошёл: пятно остаётся и обугливается.
+      c.burnT -= dt;
+      if (c.burnT <= 0) {
+        c.burnT = LASER.burnEvery;
+        if (v.addBurn) v.addBurn(ray.hit.x, ray.hit.y, rnd(7, 10));
+        Game.fx.blood(ray.hit.x, ray.hit.y, c.dir, 2, .1, v.gy);
+      }
+      c.sparkT -= dt;
+      if (c.sparkT <= 0) {
+        c.sparkT = .05;
+        Game.fx.laserSpark(ray.hit.x, ray.hit.y, 3, 'body');
+      }
+      c.onTarget = v;
+      if (v.hp <= 0) { laserKill(c, v, ray.hit); c.phase = 'tail'; c.tailT = LASER.tail; return null; }
+    } else {
+      c.onTarget = null;
+      c.missFor += dt;
+      if (ray && ray.end && ray.end.surf === 'floor') {
+        c.scorchT -= dt;
+        if (c.scorchT <= 0) {
+          c.scorchT = LASER.scorchEvery;
+          Game.fx.burnSurface(ray.end.x + rnd(-4, 4), c.gy, 'floor');
+        }
+        c.sparkT -= dt;
+        if (c.sparkT <= 0) { c.sparkT = .05; Game.fx.laserSpark(ray.end.x, c.gy - 4, 2, 'floor'); }
+      }
+    }
+
+    /*  Когда отпустить — решает он сам: кончилась цель, враг вплотную, его
+     *  достали, ну или четыре секунды вышли. */
+    const threat = Game.fighters.some(o => o !== f && o.hp > 0 &&
+      Math.abs(o.x - f.x) < 88 && Math.abs((o.gy || c.gy) - c.gy) < 40);
+    const hurt = f.hp < c.hp0 - .5;
+    if (c.beamT >= LASER.max || c.missFor > .65 || hurt || threat) {
+      laserRelease(c, v);
+      c.phase = 'tail';
+      c.tailT = LASER.tail;
+    }
+    return null;
+  }
+
+  //  Хвост: линия уже погасла, но поза ещё секунду не расходится.
+  c.tailT -= dt;
+  c.ray = null;
+  if (c.tailT <= 0) return 'done';
+  return null;
+}
+
+/*  Отпустил луч. Если в луче кто-то был — его отбрасывает и он уходит в
+ *  отключку, и отключка эта длиннее обычной: тело держали на весу. */
+function laserRelease(c, v) {
+  if (!v || v.hp <= 0 || !Game.fighters.includes(v)) return;
+  if (v.state === 'ragdoll') return;
+  v.breakChoke(); v.breakAssist();
+  v.toRagdoll(c.dir * 430, 300);
+  if (v.rag) v.rag.stunScale = 1.45;
+  Game.dustBurst(v.x, v.gy, .35, c.dir * .5);
+}
+
+/*  Убило. Никакой постановки: тело распадается там, где луч его достал, —
+ *  поперёк линии. Попал по руке, значит уходит рука, а не весь боец целиком.
+ *  Обрез идёт полсекунды, всё это время на коже горит кромка. */
+function laserKill(c, v, pt) {
+  const f = c.caster;
+  v.hp = 0;
+  v.breakChoke(); v.breakAssist();
+  v.toRagdoll(c.dir * 170, 120, true);
+  Game.ko(v, f, { keepRag: true, noStagger: true, noBlood: true });
+  v.laserSlice = sliceJob(v, pt, Math.atan2(c.ray ? c.ray.dy : 0, c.ray ? c.ray.dx : c.dir));
+  Game.fx.blood(pt.x, pt.y, c.dir, 6, .4, v.gy);
+  Game.dustBurst(v.x, v.gy, .4, 0);
+}
+
+/*  Задание на разрез. Живёт вместе с телом: точка попадания запоминается
+ *  относительно корпуса, поэтому рэгдолл можно пересчитать в любой момент. */
+function sliceJob(v, pt, angle) {
+  const R = v.rig;
+  let hy = .45, dRel = 0;
+  if (R) {
+    const ax = R.neck.x, ay = R.neck.y;
+    const dx = R.pel.x - ax, dy = R.pel.y - ay;
+    const l2 = dx * dx + dy * dy || 1;
+    hy = clamp(((pt.x - ax) * dx + (pt.y - ay) * dy) / l2, -.5, 1.5);
+    const bx = ax + dx * hy, by = ay + dy * hy;
+    //  Луч касается кожи на входе, а резать надо внутри: плоскость уходит
+    //  вглубь по ходу луча, иначе она лишь касается тела и распада не будет.
+    dRel = (pt.x - bx) * Math.cos(angle) + (pt.y - by) * Math.sin(angle) + 18;
+  }
+  return {
+    angle, hy, dRel, dir: v.dir || 1, duration: .5, progress: 0, spread: 24,
+    geo(rig) {
+      const ax = rig.neck.x, ay = rig.neck.y;
+      const bx = ax + (rig.pel.x - ax) * this.hy;
+      const by = ay + (rig.pel.y - ay) * this.hy;
+      const nx = Math.cos(this.angle), ny = Math.sin(this.angle);
+      const ox = bx + nx * this.dRel, oy = by + ny * this.dRel;
+      return { nx, ny, cuts: [0, 420], project: p => (p.x - ox) * nx + (p.y - oy) * ny };
+    },
+  };
+}
+
+/*  Рефлекс для остальных: кто не в луче, тот отскакивает в сторону. Кто уже
+ *  в луче — приседает и пытается выйти из линии. Возможности ограничены: это
+ *  не телепорт, а попытка. */
+export function laserThreat(f) {
+  const list = Game.abilities;
+  if (!list || !list.length) return null;
+  for (let i = 0; i < list.length; i += 1) {
+    const c = list[i];
+    if (c.id !== 'laser' || c.phase !== 'beam' || c.caster === f) continue;
+    const ray = c.ray;
+    if (!ray) continue;
+    const rx = f.x - ray.eye.x;
+    const ry = (f.gy - f.y - 105) - ray.eye.y;
+    const along = rx * ray.dx + ry * ray.dy;
+    if (along < 0 || along > 900) continue;
+    const perp = Math.abs(rx * ray.dy - ry * ray.dx);
+    if (perp > 95) continue;
+    return { c, along, perp, inBeam: perp < 34 };
+  }
+  return null;
+}
+
+/*  ── Хоумлендер: облёт ──────────────────────────────────────────────────── */
+
+/*  Присел, оттолкнулся — и его нет в кадре. Возвращается сверху, чуть по
+ *  дуге, на то место, где враг стоял в момент отрыва. Промах возможен: точка
+ *  берётся с разбросом в полтора корпуса. */
+function startSlam(c) {
+  const f = c.caster;
+  const v = c.victim;
+  c.gy = f.gy;
+  c.phase = 'crouch';
+  c.landX = clamp(v.x + rnd(-95, 95), f.minX, f.maxX);
+  c.launched = false;
+  c.landT = 0;
+  c.hitDone = false;
+  c.trail = 0;
+}
+
+function slamTick(c, dt) {
+  const f = c.caster;
+  if (!f || f.hp <= 0 || !Game.fighters.includes(f)) return 'done';
+
+  if (c.phase === 'crouch') {
+    f.dir = c.dir;
+    f.ctrl.noFace = true;
+    f.ctrl.mx = 0; f.ctrl.run = false; f.ctrl.jump = false;
+    f.ctrl.hop = false; f.ctrl.crouch = false; f.ctrl.punch = false;
+    f.vx *= .5;
+    c.trail -= dt;
+    if (c.trail <= 0) { c.trail = .09; Game.dustBurst(f.x + rnd(-14, 14), f.gy, .18, 0); }
+    if (interrupted(c) && c.t < c.def.gesture * .9) { cancel(c); return 'cancel'; }
+    if (c.t >= SLAM.gesture) {
+      //  Отрыв: скорость вверх такая, что кадр он покидает сразу.
+      f.state = 'air'; f.st = 0; f.y = Math.max(.5, f.y + .5);
+      f.vy = SLAM.rise; f.bodyJump = true; f.dive = false; f.hlBrake = 0;
+      f.fallPeak = 0; f.fallDamage = null;
+      c.launched = true;
+      c.phase = 'air';
+      Game.dustBurst(f.x, f.gy, .7, 0);
+      Game.dustBurst(f.x - 26, f.gy, .4, -.5);
+      Game.dustBurst(f.x + 26, f.gy, .4, .5);
+      if (Game.fx.landing) Game.fx.landing(f.x, f.gy, .8);
+      Game.shakeAt && Game.shakeAt(6, f.x, f.gy);
+    }
+    return null;
+  }
+
+  if (c.phase === 'air') {
+    //  Ведём его к намеченной точке по дуге, а не строго вертикально.
+    if (f.state === 'air' || f.y > 2) {
+      const want = clamp((c.landX - f.x) * 1.5, -420, 420);
+      f.vx += (want - f.vx) * Math.min(1, dt * 3);
+      f.bodyJump = true;
+      //  Свой полёт не калечит: падение с этой высоты — не его проблема.
+      f.fallPeak = 0; f.fallDamage = null;
+      f.ctrl.mx = 0; f.ctrl.punch = false; f.ctrl.run = false;
+      c.trail -= dt;
+      if (c.trail <= 0 && f.y > 40) { c.trail = .07; Game.fx.smoke(f.x, f.gy - f.y - 40, rnd(-20, 20), rnd(20, 60), rnd(3, 6), 18, rnd(.2, .35), .2, 0); }
+      return null;
+    }
+    //  Коснулся земли — удар.
+    c.phase = 'land';
+    c.landT = SLAM.land;
+    slamImpact(c);
+    return null;
+  }
+
+  c.landT -= dt;
+  if (c.landT <= 0) return 'done';
+  return null;
+}
+
+/*  Удар о землю: пыль, вмятина и всё, что стоит рядом. Тот, на кого сели,
+ *  улетает как от дивана; кого убило — расплющивает так же. */
+function slamImpact(c) {
+  const f = c.caster;
+  const cx = f.x;
+  Game.dustBurst(cx, f.gy, .9, 0);
+  for (let i = 0; i < 3; i += 1) {
+    Game.dustBurst(cx + (i - 1) * 34, f.gy, .55, (i - 1) * .8);
+  }
+  if (Game.fx.landing) Game.fx.landing(cx, f.gy, 1);
+  if (Game.fx.impact) Game.fx.impact(cx, f.gy - 6, c.dir, .9);
+  Game.fx.pool(cx, f.gy + 5, 4);
+  Game.shakeAt && Game.shakeAt(14, cx, f.gy);
+
+  const R = SLAM.radius;
+  const caught = [];
+  for (const w of Game.fighters) {
+    if (!w || w === f || w.hp <= 0 || w.hideBody) continue;
+    if (!w.rig || Math.abs((w.gy ?? c.gy) - c.gy) > 60) continue;
+    const dx = Math.abs(w.x - cx);
+    if (dx > R) continue;
+    caught.push({ v: w, d: dx });
+  }
+  caught.sort((a, b) => a.d - b.d);
+  for (const { v, d } of caught) {
+    const falloff = clamp(1 - d / R, 0, 1);
+    const away = (v.x - cx >= 0 ? 1 : -1) || c.dir;
+    const dmg = dmgOf(c.caster, 13 + 12 * Math.pow(falloff, .75));
+    v.hp = Math.max(0, v.hp - dmg);
+    Game.fx.blood(v.x, v.gy - 92, away, 5 + Math.round(3 * falloff), .4, v.gy);
+    if (v.hp <= 0) {
+      // Придавило насмерть: тело уходит в пол там, где лежало, — тем же
+      // способом, что и под диваном.
+      flatten(c, v, clamp(v.x, cx - 90, cx + 90));
+      continue;
+    }
+    v.breakChoke(); v.breakAssist();
+    v.toRagdoll(away * (380 + 200 * falloff), 280 + 110 * falloff);
+    Game.dustBurst(v.x, v.gy, .3 + .1 * falloff, away * .5);
+  }
 }
 
 /*  ── позы и кисти ──────────────────────────────────────────────────────── */
@@ -853,6 +1307,69 @@ export function abilityPose(f) {
   const c = castOf(f);
   if (!c || f.hp <= 0) return null;
   if (!['idle', 'run'].includes(f.state)) return null;
+
+  /*  Лазер: застыл, корпус выгнут вперёд, руки ушли за спину, голова ведёт
+   *  по линии луча. Всё выводится из угла выстрела и времени, поэтому поза
+   *  живая: мелкая дрожь, дыхание, голова поворачивается плавно (её и так
+   *  сглаживает движок переходами между позами). */
+  if (c.id === 'laser') {
+    if (c.phase === 'tail') return null;
+    const up = easeOut(clamp(c.t / LASER.charge, 0, 1));
+    const on = c.phase === 'beam' ? 1 : 0;
+    const tremor = on ? Math.sin(c.t * 25) * .5 + Math.sin(c.t * 61) * .3 : 0;
+    const pitch = clamp(c.pitch * 57.3, -34, 34);   // градусы вниз
+    return {
+      px: 2 * up,
+      H: 84 - 6 * up,
+      tl: 4 + 15 * up + tremor * .5,
+      //  подбородок идёт за лучом: вниз — голова ниже, вверх — затылок назад
+      hd: -2 + pitch * .55 * up + tremor,
+      a1: 26 + 8 * up, e1: 70, c1: 0,
+      a2: 18 + 6 * up, e2: 78, c2: 0,
+      f1x: 12, f1h: 10 + 6 * up, fa1: 40,
+      f2x: -12, f2h: 4, fa2: 50,
+      mo: .18 + .1 * up, ey: 0,
+      gx: 55, gy: 16, bt: 162, bg: 1,
+    };
+  }
+
+  /*  Облёт: присед с руками, тянущимися вверх (он ими «гребёт», поднимая
+   *  себя), и мягкое приземление в низкий сед с раскинутыми руками. */
+  if (c.id === 'slam') {
+    if (c.phase === 'crouch') {
+      const k = easeOut(clamp(c.t / SLAM.gesture, 0, 1));
+      const wave = Math.sin(c.t * 17) * 7 * k;
+      return {
+        px: 0,
+        H: 84 - 24 * k,
+        tl: 8 + 4 * k,
+        hd: 2 - 8 * k,
+        a1: 30 + 132 * k + wave, e1: 30 - 12 * k, c1: 0,
+        a2: 22 + 128 * k - wave, e2: 34 - 14 * k, c2: 0,
+        f1x: 20, f1h: 6, fa1: 30,
+        f2x: -20, f2h: 2, fa2: 34,
+        mo: .22 + .2 * k, ey: 0,
+        gx: 55, gy: 16, bt: 162, bg: 1,
+      };
+    }
+    if (c.phase === 'land') {
+      const k = clamp(c.landT / SLAM.land, 0, 1);      // 1 → 0
+      const s = Math.pow(k, .7);
+      return {
+        px: 4 * s,
+        H: 84 - 40 * s,
+        tl: 6 + 18 * s,
+        hd: 2 + 10 * s,
+        a1: 30 + 62 * s, e1: 115 - 70 * s, c1: 0,
+        a2: 22 + 54 * s, e2: 140 - 76 * s, c2: 0,
+        f1x: 26 + 16 * s, f1h: 0, fa1: 0,
+        f2x: -24 - 14 * s, f2h: 0, fa2: 0,
+        mo: .2 + .3 * s, ey: 0,
+        gx: 55, gy: 16, bt: 162, bg: 1,
+      };
+    }
+    return null;
+  }
 
   if (c.id === 'sofa') {
     if (c.t > GESTURE + .1) return null;
@@ -901,6 +1418,30 @@ export function abilityAim(f, R) {
   if (!c || !R || f.hp <= 0) return null;
   if (!['idle', 'run'].includes(f.state)) return null;
   const d = f.dir || 1;
+
+  /*  Лазер: обе кисти уходят за спину и вниз — так корпус сам выгибается
+   *  вперёд, и это не нарисованная поза, а следствие того, куда тянутся
+   *  руки. Кисти чуть дрожат от напряжения. */
+  if (c.id === 'laser') {
+    if (c.phase === 'tail') return null;
+    const j = Math.sin(c.t * 13) * 2;
+    return {
+      N: { x: R.sh.x - d * (30 + j), y: R.sh.y + 20 + j, up: false, bend: .3 },
+      F: { x: R.sh.x - d * (22 - j), y: R.sh.y + 32, up: false, bend: .5 },
+    };
+  }
+
+  /*  Облёт: перед прыжком обе кисти тянутся вверх и «гребут» — он поднимает
+   *  себя руками, как пловец, а не отталкивается ногами от пола. */
+  if (c.id === 'slam') {
+    if (c.phase !== 'crouch') return null;
+    const k = easeOut(clamp(c.t / SLAM.gesture, 0, 1));
+    const wave = Math.sin(c.t * 17) * 6 * k;
+    return {
+      N: { x: R.sh.x + d * (20 + wave), y: R.sh.y - 46 - 30 * k, up: false, bend: .16 },
+      F: { x: R.sh.x - d * (14 + wave), y: R.sh.y - 40 - 28 * k, up: false, bend: .26 },
+    };
+  }
 
   if (c.id === 'sofa') {
     if (c.t > GESTURE) return null;

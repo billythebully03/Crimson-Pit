@@ -23,7 +23,7 @@ import { Game } from './world';
 import { startFlourish } from './combat';
 import { safeToVault } from './engine';
 import { classOf } from './classes';
-import { abilityReady, abilityBusy, castAbility, sofaOverhead, abilitiesOf, abilityCdLeft } from './abilities';
+import { abilityReady, abilityBusy, castAbility, sofaOverhead, laserThreat, abilitiesOf, abilityCdLeft } from './abilities';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 const DOWN = ['ragdoll', 'getup', 'spawn'];
@@ -173,6 +173,31 @@ export function updateMind(f, dt, opp, all) {
     }
   } else if (f.sofaT) f.sofaT = null;
 
+  /*  ---- 0б2. Луч. Лазер не наводится: направление выбрано один раз, и линия
+   *  стоит, пока он её держит. Значит, из неё можно уйти — и кто успел
+   *  сообразить, тот приседает и валится в сторону. Кто не успел — горит.
+   *  Это попытка, а не телепорт: часть бойцов просто не реагирует. */
+  const beam = laserThreat(f);
+  if (beam) {
+    if (f.beamOf !== beam.c) {
+      f.beamOf = beam.c;
+      f.beamT = Math.random() < .7 ? Game.time + rnd(.10, .34) : Infinity;
+    }
+    if (Game.time >= f.beamT && (st === 'idle' || st === 'run' || st === 'guard')) {
+      const away = f.x < beam.c.caster.x ? -1 : 1;
+      c.mx = 0; c.punch = false; c.run = false; c.jump = false;
+      c.atk = undefined; c.hop = false; c.noFace = true;
+      f.dir = away;
+      //  Присесть — самая низкая поза, которая у него есть; отскок — если
+      //  есть куда прыгать. Одно из двух, а не оба сразу.
+      if (Math.random() < .55) { c.crouch = true; f.mindAct = 'duck'; }
+      else { c.crouch = false; c.hop = true; f.mindAct = 'dodge'; }
+      if (st === 'guard') { f.state = 'idle'; f.st = 0; }
+      f.beamT = Game.time + rnd(.65, 1.2);
+      return true;
+    }
+  } else if (f.beamOf) { f.beamOf = null; f.beamT = null; }
+
   // Дальше почти каждому блоку нужны одни и те же величины.
   const take = () => { c.mx = 0; c.punch = false; c.run = false; c.jump = false; c.hop = false; c.crouch = false; };
   const dx = opp ? opp.x - f.x : 0;
@@ -231,6 +256,39 @@ export function updateMind(f, dt, opp, all) {
     }
   }
 
+  /*  ---- 0г0. Разбег под дальний выстрел.
+   *  Лазер бьёт только с дистанции — это единственная причина, по которой
+   *  Хоумлендер пятится от врага, который стоит на ногах и может бить. Он не
+   *  убегает: идёт спиной вперёд, лицом к врагу, и только пока тот не машет
+   *  руками. Полторы секунды — и всё: не оторвался, значит дерётся. */
+  m.roomT = Math.max(0, (m.roomT || 0) - dt);
+  m.roomCD = Math.max(0, (m.roomCD || 0) - dt);
+  if (opp && opp.hp > 0 && moveable && f.y < 6 && (!m.combo || breakOff) && m.roomCD <= 0) {
+    const ranged = abilitiesOf(f.skin).find(a => a.ranged && abilityCdLeft(f, a.id) <= 0);
+    const want = ranged ? ranged.minRange + SAFE_GAP : 0;
+    //  Пятиться спиной можно только от того, кто сейчас не бьёт: иначе это
+    //  не разбег под выстрел, а подставленная челюсть.
+    const danger = opp.state === 'attack' && Math.abs(opp.x - f.x) < 170;
+    //  Если прямо сейчас уже есть чем ударить с этой дистанции — не пятимся,
+    //  а бьём: разбег нужен только тогда, когда способность не достаёт.
+    const canHitNow = abilitiesOf(f.skin).some(a => abilityCdLeft(f, a.id) <= 0 &&
+      dxa >= a.minRange + SAFE_GAP * .6 && dxa <= a.maxRange);
+    if (ranged && dxa < want && !danger && !canHitNow) {
+      const away = toward > 0 ? -1 : 1;
+      const room = away > 0 ? f.maxX - f.x : f.x - f.minX;
+      if (room > 90 && m.roomT < 2.2) {
+        m.roomT += dt;
+        take();
+        c.mx = away; c.run = false; c.noFace = true;
+        f.dir = toward;
+        f.mindAct = 'room';
+        if (st === 'guard') { f.state = 'idle'; f.st = 0; }
+        return true;
+      }
+      if (m.roomT >= 2.2) { m.roomT = 0; m.roomCD = 3.5; }
+    } else if (ranged && dxa >= want) m.roomT = 0;
+  }
+
   /*  ---- 0г. Способность. Фокус — это не удар в обмен, а выход из боя.
    *  Жест длится полсекунды с лишним, и его обрывает любой пропущенный удар,
    *  поэтому Джейн бросает только из безопасной дистанции: минимальная
@@ -249,10 +307,13 @@ export function updateMind(f, dt, opp, all) {
     // них — самую дальнобойную: диван важнее кружки и ждёт своего захода
     // шестнадцать секунд. Если ни одна ещё не в полосе — берём самую
     // дальнобойную вообще и отходим под неё.
+    //  Запас на побег нужен там, где бросок идёт с дистанции. Ближней
+    //  способности (уход в небо) запас не нужен: она и есть выход из боя.
+    const gapFor = a => a.minRange + (a.melee ? 0 : SAFE_GAP);
     const byPower = (a, b) => b.minRange - a.minRange;
-    const want = opts.filter(a => dxa >= a.minRange + SAFE_GAP).sort(byPower)[0] ||
+    const want = opts.filter(a => dxa >= gapFor(a)).sort(byPower)[0] ||
       opts.filter(a => dxa >= a.minRange).sort(byPower)[0] || null;
-    const need = want ? want.minRange + SAFE_GAP : 0;
+    const need = want ? gapFor(want) : 0;
 
     m.abilityThink = (m.abilityThink === undefined ? 0 : m.abilityThink) - dt;
     if (m.abilityThink <= 0 && want && dxa >= need) {

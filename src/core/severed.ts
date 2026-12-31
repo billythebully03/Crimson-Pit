@@ -44,7 +44,10 @@ export function laserCutGeometry(rig, slope) {
 }
 
 export function splitArticulated(rig, rag, definitions, job, floor) {
-  const {nx,ny,cuts,project}=laserCutGeometry(rig,job.slope);
+  // Задание может нести свою плоскость: лазер режет там, где прошёл луч, а не
+  // там, где кончается удобная треть корпуса.
+  const geo=typeof job?.geo==='function'?job.geo(rig):laserCutGeometry(rig,job?.slope||0);
+  const {nx,ny,cuts,project}=geo;
   const value=(p,cut)=>project(p)-cut;
   const bandFor = p => value(p,cuts[0]) < 0 ? 0 : value(p,cuts[1]) < 0 ? 1 : 2;
   const vFor = name => {
@@ -58,7 +61,7 @@ export function splitArticulated(rig, rag, definitions, job, floor) {
   const nodes = [], nodeByKey = new Map(), links = [], segments = [];
   function node(key, p, velocity, band, r) {
     if (nodeByKey.has(key)) return nodeByKey.get(key);
-    const separation = (band - 1) * 44;
+    const separation = (band - 1) * (job?.spread ?? 44);
     const vx = velocity.x + separation * nx + job.dir * 12;
     const vy = velocity.y + separation * ny;
     const joint = key.startsWith('cut:') ? null : key.slice(0, key.lastIndexOf(':'));

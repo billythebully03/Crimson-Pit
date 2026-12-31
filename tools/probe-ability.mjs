@@ -23,7 +23,9 @@ writeFileSync(out, bundle.outputFiles[0].text);
 const { startGame, Game } = await import(out.href);
 
 const api = startGame();
-const roster = process.argv[3] === "duo" ? ["jane", "negan"] : ["jane", "negan", "walt", "saul"];
+const roster = process.argv[3] === "duo" ? ["jane", "negan"]
+  : process.argv[3] === "hl" ? ["homelander", "negan", "walt"]
+  : ["jane", "negan", "walt", "saul"];
 for (const skin of roster) api.spawn(skin);
 const raf = window.__raf;
 const seen = new Set();
@@ -47,7 +49,8 @@ for (let frame = 0; frame < seconds * FPS; frame += 1) {
     if (c.hit && !c.__counted) {
       c.__counted = true;
       if (c.missed) { misses += 1; console.log(`  miss at ${Game.time.toFixed(1)}s`); }
-      if (c.kind === "pin") { pins += 1; console.log(`  pin at ${Game.time.toFixed(1)}s ${c.victim?.skin} hp ${c.victim?.hp}`); }
+      if (c.kind === "pin") { pins += 1; }
+      if (c.kind === "knock") console.log(`  knock at ${Game.time.toFixed(1)}s ${c.victim?.skin} hp ${Math.round(c.victim?.hp)}`);
       if (c.kind === "kill") { kills += 1; console.log(`  kill at ${Game.time.toFixed(1)}s ${c.victim?.skin}`); }
       globalThis.__shotAt = Game.time + .9;
     }

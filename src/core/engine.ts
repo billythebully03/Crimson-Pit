@@ -1501,7 +1501,11 @@ function drawFighterShadow(ctx, f) {
 }
 function drawFighterBody(ctx, f) {
   const R = f.rig;
-  if (!R || !f.visible) return;
+  if (!f.visible) return;
+  //  Разрезанное тело больше не рисуется целиком: его место занимают куски,
+  //  которые живут своей физикой (см. severed.ts).
+  if (f.gorePieces && f.gorePieces.length) { drawGorePieces(ctx, f.gorePieces, f); return; }
+  if (!R) return;
   const S = SK_[f.skin] || SK_.jane;
   drawBulletSkin(ctx,R,f,'body',()=>{
   drawPixelArm(ctx, R, f, 'F', true, S);
@@ -1520,6 +1524,7 @@ function drawFighterBody(ctx, f) {
   drawSkinOutfitDetails(ctx, R, f);
   drawSkinTorsoWounds(ctx, R, f);
   drawSaulTie(ctx, R, f);
+  drawSliceProgress(ctx, f);
   drawPixelLeg(ctx, R, f, false, S);
   drawLayerBurns(ctx, R, f, 'body');
   });
@@ -1527,9 +1532,11 @@ function drawFighterBody(ctx, f) {
 function drawFighterHead(ctx, f) {
   const R = f.rig;
   if (!R || !f.visible || f.headDestroyed) return;
+  if (f.gorePieces && f.gorePieces.length) return;
   drawBulletSkin(ctx,R,f,'head',()=>{
     drawSkinHead(ctx, R, f);
     drawLayerBurns(ctx, R, f, 'head');
+    drawSliceProgress(ctx, f);
   });
 }
 function drawFighterFrontArm(ctx, f) {
@@ -1555,7 +1562,7 @@ function drawReflectedFighter(g,f){
 // laser burns fade after seconds; the orange borders on the pieces below do not.
 function drawSliceProgress(g,f){
   const job=f.laserSlice,R=f.rig;if(!job||!R)return;
-  const {nx,ny,cuts}=laserCutGeometry(R,job.slope);
+  const {nx,ny,cuts}=typeof job.geo==='function'?job.geo(R):laserCutGeometry(R,job.slope);
   // The tangent of each physical cut gives exactly the line that will be
   // severed, even while a falling ragdoll rotates during the wind-up.
   const tx=ny,ty=-nx,reach=140;
@@ -1631,7 +1638,13 @@ function goreDefinitions(f,R){
 }
 function makeLaserPieces(f,job){
   const R=f.rig;if(!R)return [];
-  return splitArticulated(R,f.rag,goreDefinitions(f,R),job,f.gy);
+  const defs=goreDefinitions(f,R);
+  let pieces=splitArticulated(R,f.rag,defs,job,f.gy);
+  //  Плоскость по лучу может пройти мимо тела (рэгдолл успел откатиться).
+  //  Тогда режем старым способом — поперёк корпуса: распад важнее геометрии.
+  if(pieces.length<2&&typeof job?.geo==='function')
+    pieces=splitArticulated(R,f.rag,defs,{...job,geo:null},f.gy);
+  return pieces;
 }
 function updateGorePieces(pieces,dt,width){updateArticulated(pieces,dt,width);}
 function updateGoreBlood(f,dt){
@@ -2051,7 +2064,7 @@ class FX{
      *  Капля это один-два блока, хвост — два-четыре блока. */
     for(const b of this.bl){
       const snap=v=>Math.round(v/BLOOD_PX)*BLOOD_PX;
-      const x=snap(b.x), y=snap(b.y), sz=b.r>3?BLOOD_PX*1.5:BLOOD_PX;
+      const x=snap(b.x), y=snap(b.y), sz=BLOOD_PX;
       const speed=Math.hypot(b.vx,b.vy), ux=b.vx/(speed||1), uy=b.vy/(speed||1);
       ctx.fillStyle='rgba(43,0,5,.92)';
       if(b.shape==='line'||b.shape==='jet'){
@@ -2063,15 +2076,20 @@ class FX{
           if(b.shape==='jet'||i%2===0)ctx.fillRect(tx,ty,u<.45?BLOOD_PX*1.5:BLOOD_PX,BLOOD_PX);
         }
         ctx.fillStyle=b.venous?'rgba(91,5,23,.96)':'rgba(174,13,28,.96)';
-        ctx.fillRect(x,y,b.shape==='jet'?sz+BLOOD_PX:sz,BLOOD_PX);
-        if(b.shape==='jet')ctx.fillRect(x,y+BLOOD_PX,sz,BLOOD_PX);
+        ctx.fillRect(x,y,BLOOD_PX,BLOOD_PX);
+        if(b.shape==='jet')ctx.fillRect(x,y+BLOOD_PX,BLOOD_PX,BLOOD_PX);
       }else if(b.shape==='drop'){
-        ctx.fillRect(x,y-BLOOD_PX,sz+BLOOD_PX,sz+BLOOD_PX*2);
-        ctx.fillStyle=b.venous?'rgba(91,5,23,.96)':'rgba(174,13,28,.96)';ctx.fillRect(x+BLOOD_PX,y,sz,BLOOD_PX*2);
+        //  Капля — это блок со сдвинутой тёмной подложкой: два пикселя крови,
+        //  а не наклейка на пол-экрана.
+        ctx.fillRect(x-BLOOD_PX,y-BLOOD_PX,BLOOD_PX,BLOOD_PX);
+        ctx.fillStyle=b.venous?'rgba(91,5,23,.96)':'rgba(174,13,28,.96)';
+        ctx.fillRect(x,y,BLOOD_PX,BLOOD_PX);
+        if(b.r>3)ctx.fillRect(x,y+BLOOD_PX,BLOOD_PX,BLOOD_PX);
       }else{
-        ctx.fillRect(x-BLOOD_PX,y-BLOOD_PX*.5,sz+BLOOD_PX,sz+BLOOD_PX*.5);
-        ctx.fillStyle=b.venous?'rgba(75,3,20,.96)':b.shape==='mist'?'rgba(120,12,24,.82)':'rgba(132,5,19,.96)';
-        ctx.fillRect(x,y,sz,sz);
+        //  Мгла: один полупрозрачный блок того же шага.
+        ctx.globalAlpha=.7;ctx.fillRect(x-BLOOD_PX*.5,y-BLOOD_PX*.5,BLOOD_PX,BLOOD_PX);ctx.globalAlpha=1;
+        ctx.fillStyle=b.venous?'rgba(75,3,20,.82)':'rgba(120,12,24,.82)';
+        ctx.fillRect(x-BLOOD_PX*.5,y-BLOOD_PX*.5,BLOOD_PX*.5,BLOOD_PX*.5);
       }
       if(speed>90){
         ctx.fillStyle='rgba(104,3,13,.88)';
