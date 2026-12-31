@@ -16,13 +16,15 @@ import { SKIN_META, SKINS } from './characters';
 import { updateMind } from './mind';
 import { clinchTick } from './clinch';
 import { abilityTick, drawAbilitiesBack, drawAbilitiesFront, resetAbilities } from './abilities';
-import { CHARACTER_STATS } from './PibsPhy6/WeightPhysic';
+import { classOf } from './classes';
 import { drawWheelchairBack, drawWheelchairFront } from './wheelchair';
 
 const BODY_PIXEL = 3, HEAD_PIXEL = 1.5, WORLD_RENDER_SCALE = 1.5;
 // Доля кадра под чёрную плиту пола: пол всегда доходит до низа экрана.
 const FLOOR_SHARE = .135;
 const STAGGER_KO_CHANCE = .4;
+// Общий запас здоровья на спавне: класс (classes.ts) его умножает.
+const HP_POOL = 100;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const rnd = (a, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
 const ease = t => t * t * (3 - 2 * t);
@@ -201,7 +203,12 @@ Object.assign(Game, {
     });
     // Боевого союза вне семьи нет: друзья пустые, врагами считаются все.
     f.friends = new Set();
-    f.maxHp = CHARACTER_STATS[skin]?.hp ?? 100;
+    // Запас здоровья — сто очков, помноженные на класс. Вес/рост из
+    // WeightPhysic остаются запасом на будущее: в этой сборке все спавнятся
+    // с общим пулом, а классы (classes.ts) его чуть сдвигают.
+    const cls = classOf(skin);
+    f.maxHp = Math.round(HP_POOL * cls.hp);
+    f.hp = f.maxHp;
     f.spawn(.05);
     this.fighters.push(f);
     const dead = this.fighters.filter(g => g.hp <= 0);

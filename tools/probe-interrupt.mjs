@@ -43,8 +43,13 @@ for (let k = 0; k < 300 && (jane.state !== "idle" || foe.state !== "idle"); k +=
 
 function run(at) {
   resetAbilities();
-  for (const f of [jane, foe]) { f.abilityCD = 0; f.abilityCDs = {}; f.hp = 100; }
-  jane.state = "idle"; jane.st = 0;
+  // Чистая сцена: после первого прогона жертва ещё в регдолле, а по лежачему
+  // способность не ставится — без сброса второй каст просто не пройдёт.
+  for (const f of [jane, foe]) {
+    f.abilityCD = 0; f.abilityCDs = {}; f.acd = {}; f.hp = 100;
+    f.rag = null; f.state = "idle"; f.st = 0; f.vx = 0; f.vy = 0; f.y = 0; f.invT = 0;
+    f.breakChoke(); f.breakAssist();
+  }
   const ok = castAbility(jane, foe, "sofa");
   if (!ok) { console.log("cast failed"); process.exit(1); }
   const t0 = Game.time;

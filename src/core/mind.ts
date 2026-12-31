@@ -9,6 +9,7 @@
  *    - контратака по промаху и по сбитому блоку;
  *    - подсечка по бегущему и по закрывшемуся сверху;
  *    - добивание того, кто потерял равновесие;
+ *    - выход из боя под способность: пока враг встаёт, отойти и бросить;
  *    - выход из клещей двух врагов и отступление-приманка;
  *    - «человеческие» паузы, когда рядом никого нет.
  *
@@ -21,6 +22,54 @@ import { abilityReady, abilityBusy, castAbility, sofaOverhead, abilitiesOf, abil
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 const DOWN = ['ragdoll', 'getup', 'spawn'];
+/*  Окно, в которое Джейн выходит из боя. Это не любой стаггер: пока враг
+ *  стоит и его можно бить, бить и надо — окно открывается только там, где
+ *  бить уже некого. Лежачего и встающего не достать, тело ещё едет по полу —
+ *  вот эти секунды и уходят на разрыв дистанции.
+ *
+ *  Короткий стаггер сюда не входит сознательно: раньше Джейн бросала серию
+ *  на первом же попадании и уходила в отход, теряя весь добив. По счёту
+ *  дуэлей это стоило ей четырёх побед из шести. */
+const AWAY_WINDOW = ['ragdoll', 'stagger_fall', 'getup'];
+/*  Насколько дальше минимальной дистанции способности нужно отойти, чтобы
+ *  бросок был не в обмен, а с запасом: столько враг не пробежит за жест.
+ *  Короткий стаггер его не удержит — он встанет раньше, чем долетит кружка. */
+const SAFE_GAP = 120;
+/*  Выход из боя под способность.
+ *
+ *  Пока враг лежит или встаёт, Джейн не дожимает его (лежачего всё равно не
+ *  достать), а набирает свою дистанцию: минимальная дальность способности
+ *  плюс запас, который он не пробежит за жест. Шаг назад, лицом к врагу, —
+ *  шаг, а не бег: бег разворачивает корпус по движению, и получается ровно то,
+ *  чего не надо, спина под удар. На своей дистанции она просто стоит и
+ *  смотрит, как он встаёт: по лежачему фокус не поставить.
+ *
+ *  Возвращает true, если управление в этом кадре забрано.
+ */
+function keepAway(f, opp, c, st) {
+  if (st !== 'idle' && st !== 'run' && st !== 'guard') return false;
+  const tward = opp.x >= f.x ? 1 : -1;
+  const away = -tward;
+  const dxa = Math.abs(opp.x - f.x);
+  const room = away > 0 ? f.maxX - f.x : f.x - f.minX;
+  const near = abilitiesOf(f.skin)
+    .filter(a => abilityCdLeft(f, a.id) <= 0 && dxa <= a.maxRange)
+    .sort((a, b) => a.minRange - b.minRange)[0];
+  if (!near) return false;                     // всё на кулдауне — обычный бой
+  const need = near.minRange + SAFE_GAP;
+  if (dxa > need + 140) return false;          // уже далеко: идти на сближение
+  if (!AWAY_WINDOW.includes(opp.state)) return false;
+  // Ближе дистанции — отходим (если есть куда), в полосе — стоим, дальше — идём.
+  let mv = 0;
+  if (dxa < need - 20) mv = room > 70 ? away : 0;
+  else if (dxa > need + 70) mv = tward;
+  f.mindAct = mv ? 'back' : 'hold';
+  c.mx = mv; c.run = false;
+  c.punch = false; c.jump = false; c.hop = false; c.crouch = false; c.atk = undefined;
+  c.noFace = true; f.dir = tward;
+  if (st === 'guard') { f.state = 'idle'; f.st = 0; }
+  return true;
+}
 
 /*  Серии. Индексы — это ATK в ядре: 0 джеб (ближняя рука), 1 кросс (дальняя),
  *  2 колено, 3 апперкот. Чередование рук и даёт читаемую «левая-правая». */
@@ -46,6 +95,9 @@ function fresh(f) {
 
 export function updateMind(f, dt, opp, all) {
   if (!f || f.hp <= 0) return false;
+  // Что слой решил в этом кадре. Нужно только пробникам (tools/probe-*.mjs),
+  // боем не читается: по позе отход не отличить от приманки.
+  f.mindAct = 'engage';
   const m = fresh(f);
   const c = f.ctrl;
   const st = f.state;
@@ -85,34 +137,43 @@ export function updateMind(f, dt, opp, all) {
     }
   } else if (f.sofaT) f.sofaT = null;
 
-  /*  ---- 0c. Способность. Джейн выгодно сначала выйти из боя: жест длится
-   *  полсекунды, и его обрывает любой пропущенный удар. Поэтому если враг
-   *  стоит вплотную — она не бросает, а пятится, набирает дистанцию и уже
-   *  оттуда швыряет кружку или зовёт диван. */
-  if (abilityReady(f) && (st === 'idle' || st === 'run' || st === 'guard')) {
+  /*  ---- 0c. Способность. Фокус — это не удар в обмен, а выход из боя.
+   *  Жест длится полсекунды с лишним, и его обрывает любой пропущенный удар,
+   *  поэтому Джейн бросает только из безопасной дистанции: минимальная
+   *  дальность способности плюс запас, который враг не пробежит за жест.
+   *
+   *  Отсюда вся тактика. Пока враг на ногах и рядом — она дерётся руками и
+   *  спиной не разворачивается. Как только он поплыл — рвёт серию и выходит
+   *  на свою дистанцию, а лежачего ждёт: пусть встанет. Встал — бросок.
+   *
+   *  Отход и ожидание решаются каждый кадр: это состояние, а не разовое
+   *  решение. Бросает она раз в 0.45 с — попытка не должна повторяться
+   *  каждый кадр. */
+  const breakOff = opp ? AWAY_WINDOW.includes(opp.state) : false;
+  const moveable = st === 'idle' || st === 'run' || st === 'guard';
+  if ((!m.combo || breakOff) && moveable && opp && opp.hp > 0 && f.y < 6 && abilityReady(f)) {
+    const dxa = Math.abs(opp.x - f.x);
+    const opts = abilitiesOf(f.skin).filter(a => abilityCdLeft(f, a.id) <= 0 && dxa <= a.maxRange);
+    // ближняя из тех, которой уже хватает дистанции; и самая дальняя вообще —
+    // по ней видно, до какой дистанции надо отойти
+    const want = opts.filter(a => dxa >= a.minRange).sort((a, b) => a.minRange - b.minRange)[0] || null;
+    const near = opts.slice().sort((a, b) => a.minRange - b.minRange)[0] || null;
+    const need = near ? near.minRange + SAFE_GAP : 0;
+
     m.abilityThink = (m.abilityThink === undefined ? 0 : m.abilityThink) - dt;
-    const dxa = opp ? Math.abs(opp.x - f.x) : 9999;
-    if (m.abilityThink <= 0 && opp && opp.hp > 0 && !DOWN.includes(opp.state)) {
-      const tward = opp.x >= f.x ? 1 : -1;
-      const opts = abilitiesOf(f.skin).filter(a => abilityCdLeft(f, a.id) <= 0 && dxa <= a.maxRange);
-      // сначала та, которая уже достаёт с этой дистанции, и только если
-      // никакая не достаёт — отходим под самую дальнюю
-      const want = opts.find(a => dxa >= a.minRange) || null;
-      const far = opts.slice().sort((a, b) => b.minRange - a.minRange)[0] || null;
-      if (!want && far) {
-        // мало места для броска — сначала отойти
-        c.mx = -tward; c.run = true; c.punch = false; c.jump = false;
-        c.hop = false; c.crouch = false; c.atk = undefined;
-        f.dir = tward;
-        m.abilityThink = .4;
-        return true;
-      }
+    if (m.abilityThink <= 0 && want && dxa >= need) {
       m.abilityThink = .45;
-      if (want && castAbility(f, opp, want.id)) {
+      if (castAbility(f, opp, want.id)) {
+        f.mindAct = 'cast';
+        m.combo = null; m.comboI = 0; m.comboCD = rnd(1.2, 2.2);
         c.mx = 0; c.punch = false; c.run = false; c.jump = false;
         c.hop = false; c.crouch = false; c.atk = undefined;
         return true;
       }
+    }
+    if (keepAway(f, opp, c, st)) {
+      m.combo = null; m.comboI = 0;   // серия рвётся: выходим, а не дожимаем
+      return true;
     }
   }
 

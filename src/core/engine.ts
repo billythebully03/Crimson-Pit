@@ -26,6 +26,7 @@ import { postHitTick, flourishPose, dragPose, wearPose, legDynamics } from './co
 import { clinchPose, clinchAim } from './clinch';
 import { abilityPose, abilityAim } from './abilities';
 import { createBrain, roomFor } from './brains';
+import { classOf } from './classes';
 import { Game } from './world';
 
 /* ============================ UTILS ============================ */
@@ -2292,7 +2293,11 @@ class Fighter{
   // Solo wandering has its own deterministic stream and cannot perturb combat RNG.
   ambientRandom(){this.ambientSeed=(Math.imul(this.ambientSeed,1664525)+1013904223)>>>0;return this.ambientSeed/4294967296;}
   ambientBetween(a,b){return a+this.ambientRandom()*(b-a);}
-  speedMul(){return wstat(this.skin).speedMul*(this.hp<30?.85:1)*(this.legInjuryTime>0?.58:1);}
+  // Класс бойца (classes.ts) правит три вещи поверх физики: как быстро он
+  // бегает, сколько снимает ударом и насколько ловко уходит.
+  speedMul(){return wstat(this.skin).speedMul*classOf(this.skin).speed*(this.hp<30?.85:1)*(this.legInjuryTime>0?.58:1);}
+  dmgMul(){return classOf(this.skin).dmg;}
+  agility(){return classOf(this.skin).agility;}
   startAttack(i,boxing=false){
     const a=ATK[i];
     if(!a)return false;
@@ -2323,7 +2328,7 @@ class Fighter{
   startGuard(att){
     if(this.state!=='idle'||this.hp<=0||this.y>5||this.guardCD>0||!att)return false;
     this.dir=att.x>=this.x?1:-1;this.state='guard';this.st=0;this.vx=0;
-    this.guardDur=rnd(1.7,2.4);this.guardCD=rnd(1.8,3);this.hlBrake=0;
+    this.guardDur=rnd(1.7,2.4);this.guardCD=rnd(1.8,3)/this.agility();this.hlBrake=0;
     this.guardMoves=Math.random()<.5;this.guardPhase=rnd(TAU);return true;
   }
   startShove(v){
@@ -2371,7 +2376,7 @@ class Fighter{
     this.rollTarget=v;this.rollFollow=chosen;this.rollStartX=this.x;this.rollDirection=toward;
     this.rollFromRun=fromRun;this.rollNoticed=false;this.dir=toward;
     this.state='tactical_roll';this.st=0;this.vy=0;this.y=0;this.hoverY=0;this.hlBrake=0;
-    this.rollCD=this.ambientBetween(5,8);this.comboT=9;
+    this.rollCD=this.ambientBetween(5,8)/this.agility();this.comboT=9;
     Snd.whoosh();return true;
   }
   startStandingDropkick(v){
@@ -2389,7 +2394,7 @@ class Fighter{
     if(!att||areAllies(this,att)||!this.canBeHit()||this.y>5||this.dir!==att.dir||
        (this.x-att.x)*att.dir<25||Math.abs(this.gy-att.gy)>30)return false;
     const wasStaggering=this.state==='push_stagger'||this.state==='stagger_fall';
-    const damage=7;this.hp=Math.max(0,this.hp-damage);
+    const damage=7*(att.dmgMul?att.dmgMul():1);this.hp=Math.max(0,this.hp-damage);
     const p=this.rig?.pel||{x:this.x,y:this.gy-85};
     Game.hitFX(att,this,{pw:.65},p.x,p.y);injure(this,'torso',.55);
     if(this.hp<=0){Game.ko(this,att,{pw:.65,noStagger:true,lvx:210,lvy:180});return true;}
@@ -2939,8 +2944,9 @@ class Fighter{
       if(this.fx)this.fx.puff(p.x+this.dir*10,p.y+7,4,.75);
       Snd.thud();Game.shakeAt(2,p.x,p.y);Game.hs=Math.max(Game.hs,.025);
       this.flinchGuard();
-      if(a.launch||a.dmg>=this.hp){
-        this.hp-=Math.min(a.dmg*.2,Math.max(0,this.hp-1));
+      const guarded=a.dmg*att.dmgMul();
+      if(a.launch||guarded>=this.hp){
+        this.hp-=Math.min(guarded*.2,Math.max(0,this.hp-1));
         this.state=this.skin==='hector'?'wheel_bump':'guard_recoil';this.st=0;this.vx=-this.dir*180;
         this.y=this.skin==='hector'?0:.5;this.vy=this.skin==='hector'?0:230;
       }
@@ -2953,7 +2959,7 @@ class Fighter{
     const wasStaggering=this.state==='push_stagger'||this.state==='stagger_fall';
     this.lampPullTarget=null;this.shoveTarget=null;this.duckTarget=null;this.rollTarget=null;this.bodyJump=false;
     this.breakChoke();this.breakAssist();this.boxing=false;
-    this.hp=Math.max(0,this.hp-a.dmg);
+    this.hp=Math.max(0,this.hp-a.dmg*att.dmgMul());
     const impact=point&&typeof point.x==='number'?point:null;
     const px=impact?impact.x:this.x-att.dir*10;
     const py=impact?impact.y:this.gy-this.y-(a.zone==='head'?166:a.zone==='torso'?122:38);
@@ -4342,7 +4348,7 @@ class AutoCombat{
         const d=(f.x-e.x)*e.dir;
         if(d<-10||d>e.atk.reach+60)continue;
         if(e.st>e.atk.hs-.02)continue;
-        if(this.hopCD<=0&&this.reactT<0&&Math.random()<this.dodgeP*(f.hp<45?1.35:1)){
+        if(this.hopCD<=0&&this.reactT<0&&Math.random()<this.dodgeP*(f.hp<45?1.35:1)*f.agility()){
           this.reactT=rnd(.015,.06);this.reactAttacker=e;
           const response=f.ambientRandom();
           this.reactAction=e.atk.fist&&!e.atk.bat&&response<.07?'roll':

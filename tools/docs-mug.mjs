@@ -43,19 +43,24 @@ for (const f of Game.fighters) {
   f.hideBody = true;
   f.vx = 0;
 }
-jane.x = mid - 210; jane.dir = 1; jane.y = 0; jane.vy = 0; jane.vx = 0;
-jane.state = "idle"; jane.st = 0; jane.hp = Math.max(jane.hp, 60);
-foe.x = mid + 40; foe.dir = -1; foe.y = 0; foe.vy = 0; foe.vx = 0;
-foe.state = "idle"; foe.st = 0; foe.hp = 74; foe.rag = null;
+// Сцена ставится руками: оба на ногах, без остатков прошлой драки.
+for (const f of [jane, foe]) {
+  f.rag = null; f.vx = 0; f.vy = 0; f.y = 0; f.st = 0; f.state = "idle";
+  f.invT = 0; f.attackWait = .4; f.boxing = false; f.dive = false; f.bodyJump = false;
+  f.breakChoke(); f.breakAssist();
+}
+jane.x = mid - 210; jane.dir = 1; jane.hp = Math.max(jane.hp, 60);
+foe.x = mid + 40; foe.dir = -1; foe.hp = 74;
 Game.abilities.length = 0;
-jane.abilityCD = 0;
+jane.acd = {}; jane.abilityCD = 0;
 step(2);
 if (!castAbility(jane, foe, "mug")) { console.log("cast failed"); process.exit(1); }
 
-// ждём попадания, потом ещё пару кадров — осколки должны быть в воздухе
+// ждём, пока кружка подлетит к врагу: в кадре нужна она сама, пар за ней и
+// замах Джейн, а не уже разлетевшиеся осколки
 for (let k = 0; k < 60 * 2.; k += 1) {
   const c = Game.abilities.find(a => a.id === "mug");
-  if (c && c.impact) break;
+  if (c && c.proj && Math.abs(c.proj.x - jane.x) > 96) break;
   if (jane.state === "idle" || jane.state === "run" || jane.state === "air") jane.x = mid - 210;
   for (const f of Game.fighters) {
     if (f === jane || f === foe) continue;
@@ -65,7 +70,7 @@ for (let k = 0; k < 60 * 2.; k += 1) {
   if (c && !c.impact) { foe.x = mid + 40; foe.y = 0; foe.vy = 0; foe.vx = 0; foe.state = "idle"; foe.st = 0; }
   step();
 }
-for (let k = 0; k < 7; k += 1) step();
+for (let k = 0; k < 1; k += 1) step();
 console.log("кадр снят", "t", Game.time.toFixed(1), "foe hp", Math.round(foe.hp), "state", foe.state,
   "abilities", (Game.abilities || []).map(a => `${a.id}@${a.t.toFixed(2)}${a.proj ? ` p${Math.round(a.proj.x)},${Math.round(a.proj.y)}` : ""}`));
 Game.render();

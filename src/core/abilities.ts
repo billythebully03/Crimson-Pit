@@ -12,10 +12,16 @@
  *  отбрасывает в сторону. Если удар добивает — диван давит, и от врага
  *  остаются куски.
  *
- *  Кружка. Джейн отходит, достаёт откуда-то со спины кружку кофе, почти не
- *  целясь, швыряет её по дуге — и если враг далеко, подпрыгивает вместе с
- *  броском. Кружка летит партиклами пара, при попадании разбивается на куски,
- *  которые тают на лету, а враг отшатывается. Попала в пол — просто бьётся.
+ *  Кружка. Джейн достаёт кружку из кармана на бедре, прицеливается: бросающая
+ *  рука уходит за спину, вторая вытягивается вперёд, на врага. Потом бросок —
+ *  и если враг далеко, она подпрыгивает вместе с кружкой. Кружка летит паром,
+ *  при попадании разбивается на куски, которые тают на лету, и сбивает врага
+ *  с ног: тот уходит в регдолл. Попала в пол — просто бьётся.
+ *
+ *  Порядок боя. Способность — это выход из боя, а не удар в обмен: ИИ Джейн
+ *  бросает только с дистанции, а из ближнего боя выходит, пока враг валится
+ *  или встаёт. Пока он на ногах и его можно бить — она дерётся руками и
+ *  спиной не разворачивается. См. `mind.ts`, блок 0c.
  *
  *  Обе способности прерываются: если Джейн успели ударить до того, как жест
  *  доигран на 90 %, способность сгорает и ничего не происходит.
@@ -35,9 +41,14 @@ const GESTURE = T.rise + T.top + T.slam;
 const IMPACT_AT = GESTURE + T.fall;
 const JOLT = .16;                 // подскок дивана после удара о пол
 
-/*  Кружка. Достал (0.26) → короткий замах → бросок. */
-const M = { reach: .26, wind: .05, snap: .09 };
-const MUG_GESTURE = M.reach + M.wind + M.snap;
+/*  Кружка. Достал из кармана (0.28) → прицелился, уводя руку за спину (0.26)
+ *  → бросок (0.10). Полный жест втрое длиннее дивана: его и обрывают чаще. */
+const M = { reach: .28, aim: .26, snap: .10 };
+const MUG_RELEASE = M.reach + M.aim;
+const MUG_GESTURE = MUG_RELEASE + M.snap;
+
+/*  Урон способностей идёт через класс бойца: у фокусника он ниже. */
+const dmgOf = (f, base) => Math.max(1, Math.round(base * (f && f.dmgMul ? f.dmgMul() : 1)));
 const MUG_G = 900;               // тяжесть для кружки, единиц/с²
 
 /*  Дуга замаха дивана: угол в локальной системе, 0 — вперёд, -pi/2 — вверх. */
@@ -109,9 +120,12 @@ export function abilityReady(f) {
   return true;
 }
 
+/*  Кого вообще можно взять в цель. Встающего — можно: он уже поднимается и
+ *  стоит на месте, а «встал — получил кружку» и есть весь смысл броска.
+ *  Лежачего — нет: по телу на полу кружка пролетает. */
 function validTarget(f, v) {
   if (!v || v === f || v.hp <= 0) return false;
-  if (['ragdoll', 'getup', 'spawn', 'choked', 'counter_carried', 'hector_crawl'].includes(v.state)) return false;
+  if (['ragdoll', 'spawn', 'choked', 'counter_carried', 'hector_crawl'].includes(v.state)) return false;
   if (Math.abs(v.gy - f.gy) > 60) return false;
   return true;
 }
@@ -215,7 +229,7 @@ function landSofa(c) {
   }
 
   const away = (v.x - cx >= 0 ? 1 : -1) || c.dir;
-  v.hp = Math.max(0, v.hp - 26);
+  v.hp = Math.max(0, v.hp - dmgOf(c.caster, 26));
   Game.fx.blood(v.x, v.gy - 90, away, 6, .4, v.gy);
   if (v.hp <= 0) {
     c.kind = 'kill';
@@ -343,7 +357,7 @@ function mugTick(c, dt) {
   /*  Момент броска: кружка вылетает из кисти. Траектория считается честно —
    *  время полёта выбирается по дистанции, скорость добирается из баллистики.
    *  «Почти не целится» — это разброс по скорости, а не снайперский расчёт. */
-  if (!c.proj && !c.thrown && c.t >= M.reach + M.wind) {
+  if (!c.proj && !c.thrown && c.t >= MUG_RELEASE) {
     c.thrown = true;
     c.proj = launchMug(c);
     if (c.jump && f) {
@@ -372,9 +386,11 @@ function mugTick(c, dt) {
       });
     }
 
-    // попадание: корпус врага — это прямоугольник от колен до головы
-    const near = v && v.hp > 0 && Math.abs(p.x - v.x) < 20 &&
-      p.y > v.gy - v.y - 190 && p.y < v.gy - v.y - 16 && v.canBeHit && v.canBeHit();
+    // попадание: корпус врага — это прямоугольник от колен до головы. Встающий
+    // тоже ловит: он уже поднялся настолько, что кружка находит его на лету.
+    const canHit = v && v.hp > 0 && (v.state === 'getup' || (v.canBeHit && v.canBeHit()));
+    const near = canHit && Math.abs(p.x - v.x) < 20 &&
+      p.y > v.gy - v.y - 190 && p.y < v.gy - v.y - 16;
     if (near) { mugHit(c, v, p); return null; }
     if (p.y >= (c.gy || Game.gy) - 2) { mugFloor(c, p); return null; }
     if (p.x < Game.minX - 60 || p.x > Game.maxX + 60 || p.y < -40) { c.proj = null; return 'done'; }
@@ -409,45 +425,29 @@ function launchMug(c) {
   };
 }
 
-/*  Попадание. Урон, отшатывание назад (на ногах, а не в нокдаун), кофе и
- *  пар, и кружка разлетается осколками. */
+/*  Попадание. Урон, кофе и пар, кружка разлетается осколками — и врага
+ *  сбивает с ног: он уходит в регдолл. Это не тяжёлый нокдаун: импульс
+ *  короткий, тело падает рядом, а не улетает через арену. */
 function mugHit(c, v, p) {
   c.proj = null;
   c.impact = { x: p.x, y: p.y, t: .9 };
   const away = c.dir;
-  v.hp = Math.max(0, v.hp - 8);
+  v.hp = Math.max(0, v.hp - dmgOf(c.caster, 8));
   shatter(p.x, p.y, c.dir);
   Game.fx.blood(p.x, p.y, away, 3, .22, c.gy);
   if (v.hp <= 0) {
     Game.ko(v, c.caster, { pw: .5 });
     return;
   }
-  backpedal(v, away);
+  v.breakChoke(); v.breakAssist();
+  v.toRagdoll(away * 240, 200);
+  Game.dustBurst(v.x, v.gy, .3, away * .4);
 }
 
 function mugFloor(c, p) {
   c.proj = null;
   c.impact = { x: p.x, y: c.gy, t: .8 };
   shatter(p.x, c.gy - 2, c.dir);
-}
-
-/*  Отшатывание: тот же push_stagger, что у движка после толчка, только
- *  поставленный из способности — враг пятится, но не падает. */
-function backpedal(v, dir) {
-  if (!v || v.hp <= 0) return;
-  v.breakChoke(); v.breakAssist();
-  v.boxing = false;
-  v.lampPullTarget = null; v.shoveTarget = null; v.duckTarget = null; v.rollTarget = null;
-  v.bodyJump = false; v.dive = false; v.kickExt = 0; v.lz = null;
-  v.rearPush = true;
-  v.staggerDir = dir;
-  v.dir = dir;
-  v.staggerDur = rnd(.45, .7);
-  v.shoveWillFall = false;
-  v.state = 'push_stagger';
-  v.st = 0;
-  v.vx = dir * 165;
-  v.vy = 0; v.y = 0; v.invT = 0;
 }
 
 /*  Осколки: разлетаются и тают на лету. */
@@ -732,9 +732,9 @@ function drawShards(g) {
   }
 }
 
-/*  Спрайт кружки мелкий (18×13): на экране он иначе теряется в ладонь.
- *  Рисуем его крупнее, кратно целому пикселю, чтобы не мылить. */
-const MUG_DRAW = 1.5;
+/*  Спрайт кружки 34×25, в кадре — 1:1. Масштабировать нечего: пиксель
+ *  остаётся пикселем, ручка читается, а в размер ведра кружка не растёт. */
+const MUG_DRAW = 1;
 const MUG_DW = Math.round(MUG_W * MUG_DRAW);
 const MUG_DH = Math.round(MUG_H * MUG_DRAW);
 
@@ -749,10 +749,21 @@ function drawMug(g, c) {
   g.restore();
 }
 
-/*  Кружка в руке: пока жест не доигран, она уже вытащена из-за спины и висит
- *  в кисти — иначе бросок начинается из пустой руки. */
-function drawHeldMug(g, c) {
-  if (c.proj || c.thrown || c.t < M.reach * .55) return;
+/*  Где сейчас кисть с кружкой: за спиной или перед корпусом. От этого зависит
+ *  слой — заведённая за спину кружка не должна висеть поверх груди. */
+function mugBehindBody(c) {
+  const f = c.caster;
+  const R = f && f.rig;
+  const hand = R && (R.wN || R.hN);
+  if (!hand) return false;
+  return (hand.x - R.sh.x) * (c.dir || 1) < -4;
+}
+
+/*  Кружка в руке: пока жест не доигран, она уже вытащена из кармана и висит в
+ *  кисти — иначе бросок начинается из пустой руки. */
+function drawHeldMug(g, c, back) {
+  if (c.proj || c.thrown || c.t < M.reach * .85) return;
+  if (mugBehindBody(c) !== !!back) return;
   const f = c.caster;
   const R = f && f.rig;
   const hand = R && (R.wN || R.hN);
@@ -765,11 +776,13 @@ function drawHeldMug(g, c) {
 }
 
 export function drawAbilitiesBack(g) {
-  const has = (Game.abilities && Game.abilities.length) || debris.length || shards.length || steam.length;
+  const list = Game.abilities || [];
+  const mugs = list.filter(c => c.id === 'mug' && mugBehindBody(c));
+  const has = list.length || debris.length || shards.length || steam.length;
   if (!has) return;
   paintLayer(g, q => {
     drawDebris(q);
-    for (const c of Game.abilities || []) {
+    for (const c of list) {
       if (c.id !== 'sofa') continue;
       // Диван целиком в заднем слое: он никого не накрывает, а лежит на полу
       // перед телами. Никакого «между слоями» больше нет.
@@ -777,6 +790,8 @@ export function drawAbilitiesBack(g) {
       drawSofa(q, c, true);
       drawBits(q, c);
     }
+    // рука с кружкой, заведённая за спину, живёт за телом
+    for (const c of mugs) drawHeldMug(q, c, true);
     drawShards(q);
     drawSteam(q);
   });
@@ -787,11 +802,11 @@ export function drawAbilitiesBack(g) {
 export function drawAbilitiesFront(g) {
   const mugs = (Game.abilities || []).filter(c => c.id === 'mug');
   const flying = mugs.some(c => c.proj);
-  const held = mugs.some(c => !c.proj && !c.thrown);
+  const held = mugs.some(c => !c.proj && !c.thrown && !mugBehindBody(c));
   if (!flying && !held && !shards.length && !steam.length) return;
   paintLayer(g, q => {
     drawSteam(q);
-    for (const c of mugs) { drawHeldMug(q, c); drawMug(q, c); }
+    for (const c of mugs) { drawHeldMug(q, c, false); drawMug(q, c); }
     drawShards(q);
   });
 }
@@ -808,11 +823,11 @@ function swing(t) {
   return { ang: mix(ARC.peak, ARC.land, Math.pow(u, .62)), lift: 1 - u };
 }
 
-/*  Фаза кружки: 0 — стоит, 1 — замах, 2 — бросок и проводка. */
+/*  Фаза кружки: 0 — лезет в карман, 1 — прицелился, 2 — бросок. */
 function mugPhase(t) {
   if (t < M.reach) return { k: t / M.reach, stage: 0 };
-  if (t < M.reach + M.wind) return { k: 1, stage: 1 };
-  return { k: clamp((t - M.reach - M.wind) / M.snap, 0, 1), stage: 2 };
+  if (t < MUG_RELEASE) return { k: (t - M.reach) / M.aim, stage: 1 };
+  return { k: clamp((t - MUG_RELEASE) / M.snap, 0, 1), stage: 2 };
 }
 
 export function abilityPose(f) {
@@ -840,21 +855,24 @@ export function abilityPose(f) {
     };
   }
 
-  // кружка: присел и потянулся назад, потом развернулся корпусом в бросок
+  /*  Кружка: три такта. Корпус садится к карману на бедре, потом разворачивает
+   *  плечо назад (рука уходит за спину, вес на заднюю ногу), на броске
+   *  складывается вперёд и садится на переднюю. Голова всё время на враге. */
   if (c.t > MUG_GESTURE + .12) return null;
   const { k, stage } = mugPhase(c.t);
-  const back = stage === 0 ? k : 1;
-  const fwd = stage === 2 ? k : 0;
+  const pocket = stage === 0 ? easeOut(k) : 0;          // нагнулся к карману
+  const wind = stage === 1 ? easeOut(k) : stage === 2 ? 1 : 0;  // завёл руку
+  const shot = stage === 2 ? Math.pow(k, .6) : 0;       // выброс корпусом
   return {
     px: 0,
-    H: 84 - 4 * back + 2 * fwd,
-    tl: 4 + 7 * back - 3 * fwd,
-    hd: -2 + 6 * back - 8 * fwd,
-    a1: 34 + 12 * back, e1: 120, c1: 0,
-    a2: 20, e2: 132 + 12 * back, c2: 0,
-    f1x: 22 + 4 * back, f1h: 0, fa1: 0,
-    f2x: -22 - 8 * back + 4 * fwd, f2h: 0, fa2: 0,
-    mo: .18 + .1 * back, ey: 0,
+    H: 84 - 5 * pocket - 2 * wind + 2 * shot,
+    tl: 4 + 9 * pocket + 6 * wind - 4 * shot,
+    hd: -2 + 7 * pocket + 3 * wind - 9 * shot,
+    a1: 34 + 10 * pocket, e1: 120, c1: 0,
+    a2: 20, e2: 132, c2: 0,
+    f1x: 22 + 3 * pocket, f1h: 0, fa1: 0,
+    f2x: -22 - 10 * wind + 5 * shot, f2h: 0, fa2: 0,
+    mo: .18 + .08 * pocket, ey: 0,
     gx: 52, gy: 18, bt: 158, bg: 1,
   };
 }
@@ -881,18 +899,29 @@ export function abilityAim(f, R) {
 
   if (c.t > MUG_GESTURE) return null;
   const { k, stage } = mugPhase(c.t);
-  // где рука: у пояса сзади → у плеча → выброс вперёд
-  const restP = { x: R.sh.x - d * 22, y: R.sh.y + 46 };     // за спиной, у пояса
-  const windP = { x: R.sh.x - d * 30, y: R.sh.y - 6 };      // замах у плеча
-  const shotP = { x: R.sh.x + d * 52, y: R.sh.y - 20 };     // выброс вперёд
-  let p = restP;
-  if (stage === 0) p = { x: mix(R.sh.x + d * 6, restP.x, k), y: mix(R.sh.y + 26, restP.y, k) };
-  else if (stage === 1) p = windP;
-  else p = { x: mix(windP.x, shotP.x, k), y: mix(windP.y, shotP.y, k) };
+
+  /*  Бросающая рука (N): из кармана на бедре → за спину, к лопатке → вперёд.
+   *  Вторая (F) — прицел: вытягивается на врага, а на броске чуть уходит к
+   *  груди, потому что корпус разворачивается. */
+  const pocketP = { x: R.sh.x + d * 15, y: R.sh.y + 52 };   // карман на бедре
+  const windP = { x: R.sh.x - d * 36, y: R.sh.y + 4 };      // рука за спиной
+  const shotP = { x: R.sh.x + d * 56, y: R.sh.y - 16 };     // выброс вперёд
+  const aimP = { x: R.sh.x + d * 62, y: R.sh.y + 12 };      // прицел: прямая рука
+  const tuckP = { x: R.sh.x + d * 10, y: R.sh.y + 28 };     // обратно к груди
+
+  let hand = pocketP;
+  if (stage === 0) hand = { x: mix(R.sh.x + d * 10, pocketP.x, k), y: mix(R.sh.y + 30, pocketP.y, k) };
+  else if (stage === 1) hand = { x: mix(pocketP.x, windP.x, easeOut(k)), y: mix(pocketP.y, windP.y, easeOut(k)) };
+  else hand = { x: mix(windP.x, shotP.x, k), y: mix(windP.y, shotP.y, k) };
+
+  let aim;
+  if (stage === 0) aim = { x: mix(R.sh.x + d * 10, aimP.x, .55 * k), y: mix(R.sh.y + 34, aimP.y, .55 * k) };
+  else if (stage === 1) aim = aimP;
+  else aim = { x: mix(aimP.x, tuckP.x, k), y: mix(aimP.y, tuckP.y, k) };
+
   return {
-    N: { x: p.x, y: p.y, up: false, bend: .42 },
-    // дальняя рука держит защиту у груди
-    F: { x: R.sh.x + d * 8, y: R.sh.y + 26, up: true, bend: .9 },
+    N: { x: hand.x, y: hand.y, up: false, bend: stage === 1 ? .5 : .34 },
+    F: { x: aim.x, y: aim.y, up: false, bend: stage === 1 ? .08 : .5 },
   };
 }
 
