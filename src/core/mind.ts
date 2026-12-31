@@ -46,17 +46,12 @@ const SAFE_GAP = 120;
  *
  *  Возвращает true, если управление в этом кадре забрано.
  */
-function keepAway(f, opp, c, st) {
+function keepAway(f, opp, c, st, need) {
   if (st !== 'idle' && st !== 'run' && st !== 'guard') return false;
   const tward = opp.x >= f.x ? 1 : -1;
   const away = -tward;
   const dxa = Math.abs(opp.x - f.x);
   const room = away > 0 ? f.maxX - f.x : f.x - f.minX;
-  const near = abilitiesOf(f.skin)
-    .filter(a => abilityCdLeft(f, a.id) <= 0 && dxa <= a.maxRange)
-    .sort((a, b) => a.minRange - b.minRange)[0];
-  if (!near) return false;                     // всё на кулдауне — обычный бой
-  const need = near.minRange + SAFE_GAP;
   if (dxa > need + 140) return false;          // уже далеко: идти на сближение
   if (!AWAY_WINDOW.includes(opp.state)) return false;
   // Ближе дистанции — отходим (если есть куда), в полосе — стоим, дальше — идём.
@@ -154,11 +149,14 @@ export function updateMind(f, dt, opp, all) {
   if ((!m.combo || breakOff) && moveable && opp && opp.hp > 0 && f.y < 6 && abilityReady(f)) {
     const dxa = Math.abs(opp.x - f.x);
     const opts = abilitiesOf(f.skin).filter(a => abilityCdLeft(f, a.id) <= 0 && dxa <= a.maxRange);
-    // ближняя из тех, которой уже хватает дистанции; и самая дальняя вообще —
-    // по ней видно, до какой дистанции надо отойти
-    const want = opts.filter(a => dxa >= a.minRange).sort((a, b) => a.minRange - b.minRange)[0] || null;
-    const near = opts.slice().sort((a, b) => a.minRange - b.minRange)[0] || null;
-    const need = near ? near.minRange + SAFE_GAP : 0;
+    // Из готовых берём ту, что уже стоит броска (дистанция с запасом), и из
+    // них — самую дальнобойную: диван важнее кружки и ждёт своего захода
+    // шестнадцать секунд. Если ни одна ещё не в полосе — берём самую
+    // дальнобойную вообще и отходим под неё.
+    const byPower = (a, b) => b.minRange - a.minRange;
+    const want = opts.filter(a => dxa >= a.minRange + SAFE_GAP).sort(byPower)[0] ||
+      opts.filter(a => dxa >= a.minRange).sort(byPower)[0] || null;
+    const need = want ? want.minRange + SAFE_GAP : 0;
 
     m.abilityThink = (m.abilityThink === undefined ? 0 : m.abilityThink) - dt;
     if (m.abilityThink <= 0 && want && dxa >= need) {
@@ -171,7 +169,7 @@ export function updateMind(f, dt, opp, all) {
         return true;
       }
     }
-    if (keepAway(f, opp, c, st)) {
+    if (want && keepAway(f, opp, c, st, need)) {
       m.combo = null; m.comboI = 0;   // серия рвётся: выходим, а не дожимаем
       return true;
     }

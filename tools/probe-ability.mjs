@@ -42,7 +42,7 @@ for (let frame = 0; frame < seconds * FPS; frame += 1) {
     if (!seen.has(c)) {
       seen.add(c);
       casts += 1;
-      console.log(`cast at ${Game.time.toFixed(1)}s ${c.caster.skin} -> ${c.victim?.skin} dx ${Math.round(Math.abs(c.caster.x - (c.victim?.x ?? 0)))}`);
+      console.log(`cast at ${Game.time.toFixed(1)}s ${c.id} ${c.caster.skin} -> ${c.victim?.skin} dx ${Math.round(Math.abs(c.caster.x - (c.victim?.x ?? 0)))}`);
     }
     if (c.hit && !c.__counted) {
       c.__counted = true;
@@ -55,4 +55,5 @@ for (let frame = 0; frame < seconds * FPS; frame += 1) {
 }
 const states = {};
 for (const f of Game.fighters) states[f.state] = (states[f.state] || 0) + 1;
-console.log(JSON.stringify({ casts, pins, kills, misses, fighters: Game.fighters.length, states, ko: Game.koCount }, null, 1));
+const janes = Game.fighters.filter(f => f.skin === "jane").map(f => `${Math.round(f.hp)}hp ${f.state} cd ${(f.abilityCD || 0).toFixed(1)}`);
+console.log(JSON.stringify({ casts, pins, kills, misses, fighters: Game.fighters.length, states, ko: Game.koCount, janes }, null, 1));
