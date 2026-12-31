@@ -23,7 +23,7 @@ import { Game } from './world';
 import { startFlourish } from './combat';
 import { safeToVault } from './engine';
 import { classOf } from './classes';
-import { abilityReady, abilityBusy, castAbility, sofaOverhead, abilitiesOf, abilityCdLeft } from './abilities';
+import { abilityReady, abilityBusy, castAbility, sofaOverhead, abilitiesOf, abilityCdLeft, gasBusy } from './abilities';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 const DOWN = ['ragdoll', 'getup', 'spawn'];
@@ -147,6 +147,15 @@ export function updateMind(f, dt, opp, all) {
   if (abilityBusy(f)) {
     c.mx = 0; c.punch = false; c.run = false; c.jump = false;
     c.hop = false; c.crouch = false; c.atk = undefined;
+    return true;
+  }
+
+  /*  ---- 0б. Дым. Кого накрыло облако, тот уже не боец: он либо выскакивает,
+   *  либо хватается за горло. Управление на это время забирает abilities.ts,
+   *  здесь — только «не мешать» и не разворачивать его к врагу. */
+  if (gasBusy(f)) {
+    c.mx = 0; c.punch = false; c.run = false; c.jump = false;
+    c.hop = false; c.crouch = false; c.atk = undefined; c.noFace = true;
     return true;
   }
 
