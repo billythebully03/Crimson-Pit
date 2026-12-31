@@ -5,7 +5,10 @@
  * puddle has one outline and a mostly uniform interior. Coordinates are world
  * coordinates; the same field is used for both rendering and foot contacts.
  */
-const Q = 3;
+/*  Кровь рисуется крупными пиксельными блоками: 12 px — это в четыре раза
+ *  крупнее прежних трёх. Мелкая «пудра» из трёхпиксельных точек читалась как
+ *  шум, а не как кровь; блок 12 px держит пиксельный стиль и виден сразу. */
+const Q = 12;
 const STRIDE = 1024, ROW_ORIGIN = 512;
 const MAX_GROUPS = 260;
 const MAX_CELLS = 12000;
@@ -46,7 +49,7 @@ export class BloodField {
   clear() { this.cells.clear(); this.groups.clear(); this.sources.clear(); this.version++; }
   isPuddle(group) {
     // A couple of isolated flecks, even a large impact fleck, cannot splash.
-    return !!group && group.drops >= 3 && group.cells.size >= 18;
+    return !!group && group.drops >= 3 && group.cells.size >= 8;
   }
   hasPuddles(floor = null) {
     for (const group of this.groups) {
@@ -149,9 +152,12 @@ export class BloodField {
     if (amount && group.drops >= 2 && localMass >= 2.2) {
       // Жидкость растекается в стороны и впитывается вглубь плиты: в профиль
       // лужа — это пятно на поверхности, уходящее в материал пола.
+      //  Радиус растекания считается в клетках, а клетка теперь вчетверо
+      //  крупнее: чтобы лужа не расползалась ковром на пол-арены, клеток
+      //  должно быть вчетверо меньше.
       const root = Math.sqrt(localMass);
-      const rx = Math.min(10, Math.max(2, Math.round(1 + root * .95)));
-      const ry = Math.min(8, Math.max(1, Math.floor(.5 + root * .72)));
+      const rx = Math.min(3, Math.max(1, Math.round(.6 + root * .3)));
+      const ry = Math.min(2, Math.max(0, Math.floor(root * .2)));
       const phase = Math.floor(this.random() * 10000);
       for (let dy = 0; dy <= ry; dy += 1) {
         const taper = Math.sqrt(Math.max(0, 1 - (dy / (ry + .65)) ** 2));
@@ -304,7 +310,7 @@ export class BloodField {
       const venous = (group.venousMass || 0) > group.mass * .5;
       const tones = venous ? TONES.venous : TONES.art;
       // лужа, а не одиночный мазок: только у неё есть глубина и потёк
-      const deep = !venous && group.cells.size >= 18;
+      const deep = !venous && group.cells.size >= 8;
       for (const k of group.cells) {
         const cx = column(k), cy = row(k);
         const interior = this.isInterior(k);
@@ -315,7 +321,7 @@ export class BloodField {
         // Тон зависит от того, насколько глубоко в плите сидит эта клетка:
         // у тонкого мазка он один, у глубокой лужи темнеет книзу.
         let below = 0;
-        while (below < 5 && group.cells.has(key(cx, cy + 1 + below))) below += 1;
+        while (below < 3 && group.cells.has(key(cx, cy + 1 + below))) below += 1;
         const tone = tones[below];
         for (let py = 0; py < Q; py += 1) {
           const wy = cy * Q + py;
@@ -344,15 +350,15 @@ export class BloodField {
         // Потёк: у лужи кровь уходит вглубь плиты неровными языками, поэтому
         // под поверхностью появляется объём, а не плоская полоса.
         if (deep && body && (hash(cx, cy + 5) % 5) < 3) {
-          const run = 1 + (hash(cx + 2, cy) % 3);
-          for (let t = 1; t <= run * 3; t += 1) {
+          const run = 1 + (hash(cx + 2, cy) % 2);
+          for (let t = 1; t <= run * 2; t += 1) {
             const wy = cy * Q + Q - 1 + t;
-            const fade = 1 - t / (run * 3 + 1.5);
+            const fade = 1 - t / (run * 2 + 1.5);
             for (let px = 0; px < Q; px += 1) {
               const wx = cx * Q + px;
               const h = hash(wx, wy);
               if ((h % 4) > 2.2 - fade * 1.5) continue;
-              const tone = tones[Math.min(5, below + 2)];
+              const tone = tones[Math.min(5, below + 1)];
               const i = (wy - y0) * width + (wx - x0);
               if (i < 0) continue;
               const lum = (data[i] * 2 + data[i + 1] * 3 + data[i + 2]) / 6;

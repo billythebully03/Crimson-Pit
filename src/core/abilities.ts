@@ -214,9 +214,20 @@ function landSofa(c) {
   }
   if (Game.fx.landing) Game.fx.landing(cx, c.gy, .8);
 
-  const v = c.victim;
-  const dx = v ? Math.abs(v.x - cx) : 999;
-  if (!v || v.hp <= 0 || dx > 74) {
+  /*  Диван бьёт площадью, а не одной точкой. Радиус — это ширина сиденья
+   *  (264 px) плюс тело: кто стоит в этой полосе, тот и получает. Урон падает
+   *  от центра к краю, отброс — тоже: по центру отшвыривает, на краю только
+   *  задевает. */
+  const R = 150;
+  const caught = [];
+  for (const w of Game.fighters) {
+    if (!w || w === c.caster || w.hp <= 0 || w.hideBody) continue;
+    if (!w.rig || Math.abs((w.gy ?? c.gy) - c.gy) > 60) continue;
+    const dx = Math.abs(w.x - cx);
+    if (dx > R) continue;
+    caught.push({ v: w, d: dx });
+  }
+  if (!caught.length) {
     // мимо: из пасти выбивает набивку, больше ничего
     c.kind = 'miss';
     for (let i = 0; i < 6; i += 1) {
@@ -228,20 +239,28 @@ function landSofa(c) {
     return;
   }
 
-  const away = (v.x - cx >= 0 ? 1 : -1) || c.dir;
-  v.hp = Math.max(0, v.hp - dmgOf(c.caster, 26));
-  Game.fx.blood(v.x, v.gy - 90, away, 6, .4, v.gy);
-  if (v.hp <= 0) {
-    c.kind = 'kill';
-    flatten(c, v);
-    return;
+  caught.sort((a, b) => a.d - b.d);
+  let kills = 0;
+  for (const { v, d } of caught) {
+    const falloff = clamp(1 - d / R, 0, 1);
+    const away = (v.x - cx >= 0 ? 1 : -1) || c.dir;
+    // 27 в центре сиденья, ~14 у самого края полосы
+    const dmg = dmgOf(c.caster, 14 + 13 * Math.pow(falloff, .75));
+    v.hp = Math.max(0, v.hp - dmg);
+    Game.fx.blood(v.x, v.gy - 92, away, 5 + Math.round(3 * falloff), .4, v.gy);
+    if (v.hp <= 0) {
+      // Убитый уходит под диван там, где стоял: у каждого своё пятно.
+      const at = clamp(v.x, c.x + 20, c.x + SOFA_W - 20);
+      flatten(c, v, at);
+      kills += 1;
+      continue;
+    }
+    v.breakChoke(); v.breakAssist();
+    // Отбрасывает в сторону и вверх: в движке положительная vy — это вверх.
+    v.toRagdoll(away * (360 + 190 * falloff), 260 + 110 * falloff);
+    Game.dustBurst(v.x, v.gy, .3 + .1 * falloff, away * .5);
   }
-  // Живой: его не вбивает в сиденье, а отбрасывает от дивана.
-  c.kind = 'knock';
-  v.breakChoke(); v.breakAssist();
-  // Отбрасывает в сторону и вверх: в движке положительная vy — это вверх.
-  v.toRagdoll(away * 520, 340);
-  Game.dustBurst(v.x, v.gy, .35, away * .5);
+  c.kind = kills ? 'kill' : 'knock';
 }
 
 function sofaTick(c, dt) {
@@ -284,8 +303,8 @@ function missDecal(c) {
 
 /*  Смертельный удар: диван не рвётся, врага расплющивает — тело исчезает под
  *  сиденьем, а руки и ноги летят влево и вправо из-за дивана. */
-function flatten(c, v) {
-  const cx = c.x + SOFA_W / 2;
+function flatten(c, v, at) {
+  const cx = at ?? c.x + SOFA_W / 2;
   v.hp = 0;
   v.hideBody = true;
   v.vx = 0; v.vy = 0;
