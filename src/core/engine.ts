@@ -1449,34 +1449,24 @@ function drawBulletSkin(g,R,f,layer,paint){
   for(const cell of cells.values())g.rect(cell.x,cell.y,q,q);
   g.clip('evenodd');paint();g.restore();
 }
-/*  Ожог не исчезает сразу: он остывает, обугливается и чернеет, и только
- *  потом растворяется. Горячая кромка живёт первые секунды, дальше на теле
- *  остаётся чёрное пятно — след попадания, а не вспышка. */
 function paintBurnSpot(g,wx,wy,b){
-  const k=clamp(b.life/b.max,0,1), age=1-k;
+  const k=b.life/b.max, a=Math.min(1,k*1.6);
   const x=Math.round(wx/3)*3, y=Math.round(wy/3)*3;
-  const fade=k<.18?k/.18:1;
-  // уголь: свежий ожог тёмно-коричневый, старый — почти чёрный
-  const base=age<.3?'#2b0b04':age<.62?'#1e0f0a':'#120a08';
-  g.globalAlpha=fade*.78;g.fillStyle=base;
+  g.globalAlpha=a*.72;g.fillStyle='#2b0b04';
   g.fillRect(x-6,y-3,12,9);g.fillRect(x-3,y-6,6,12);
-  if(age<.42){
-    g.globalAlpha=fade*.95;g.fillStyle=age<.16?'#ff9d26':age<.3?'#e85d12':'#9c2f0c';
-    g.fillRect(x-3,y-3,6,6);
-    if(b.sz>.38)g.fillRect(x+(b.sz>.7?3:-6),y,3,3);
-    if(age<.2){g.globalAlpha=fade;g.fillStyle=age<.09?'#fff0b3':'#ffc857';g.fillRect(x-3+(b.sz>.5?3:0),y-3,3,3);}
-  }else if(b.sz>.42){
-    g.globalAlpha=fade*.7;g.fillStyle='#1b0e0a';g.fillRect(x+(b.sz>.7?3:-6),y,3,3);
-  }
+  g.globalAlpha=a*.95;g.fillStyle=k>.62?'#ff9d26':k>.32?'#e85d12':'#9c2f0c';
+  g.fillRect(x-3,y-3,6,6);
+  if(b.sz>.38)g.fillRect(x+(b.sz>.7?3:-6),y,3,3);
+  if(k>.42){g.fillStyle=k>.74?'#fff0b3':'#ffc857';g.fillRect(x-3+(b.sz>.5?3:0),y-3,3,3);}
 }
 function paintBloodSpot(g,wx,wy,b){
-  const x=Math.round(wx/6)*6,y=Math.round(wy/6)*6;
+  const x=Math.round(wx/3)*3,y=Math.round(wy/3)*3;
   // Fresh flecks darken gradually but stay attached until the blood is cleared.
   const k=clamp(b.age/4,0,1);
   g.globalAlpha=.78;g.fillStyle=`rgb(${Math.round(168-79*k)},${Math.round(23-5*k)},${Math.round(38-11*k)})`;
-  g.fillRect(x-6,y-6,12,12);
-  if(b.sz>.45)g.fillRect(x+6,y-3,6,6);
-  if(b.age<1.2){g.globalAlpha=.85*(1-b.age/1.2);g.fillStyle='#dc3740';g.fillRect(x-6,y-6,6,6);}
+  g.fillRect(x-3,y-3,6,6);
+  if(b.sz>.45)g.fillRect(x+3,y,3,3);
+  if(b.age<1.2){g.globalAlpha=.85*(1-b.age/1.2);g.fillStyle='#dc3740';g.fillRect(x-3,y-3,3,3);}
 }
 function drawLayerBurns(g,R,f,layer){
   if(!R)return;
@@ -1501,11 +1491,7 @@ function drawFighterShadow(ctx, f) {
 }
 function drawFighterBody(ctx, f) {
   const R = f.rig;
-  if (!f.visible) return;
-  //  Разрезанное тело больше не рисуется целиком: его место занимают куски,
-  //  которые живут своей физикой (см. severed.ts).
-  if (f.gorePieces && f.gorePieces.length) { drawGorePieces(ctx, f.gorePieces, f); return; }
-  if (!R) return;
+  if (!R || !f.visible) return;
   const S = SK_[f.skin] || SK_.jane;
   drawBulletSkin(ctx,R,f,'body',()=>{
   drawPixelArm(ctx, R, f, 'F', true, S);
@@ -1524,7 +1510,6 @@ function drawFighterBody(ctx, f) {
   drawSkinOutfitDetails(ctx, R, f);
   drawSkinTorsoWounds(ctx, R, f);
   drawSaulTie(ctx, R, f);
-  drawSliceProgress(ctx, f);
   drawPixelLeg(ctx, R, f, false, S);
   drawLayerBurns(ctx, R, f, 'body');
   });
@@ -1532,11 +1517,9 @@ function drawFighterBody(ctx, f) {
 function drawFighterHead(ctx, f) {
   const R = f.rig;
   if (!R || !f.visible || f.headDestroyed) return;
-  if (f.gorePieces && f.gorePieces.length) return;
   drawBulletSkin(ctx,R,f,'head',()=>{
     drawSkinHead(ctx, R, f);
     drawLayerBurns(ctx, R, f, 'head');
-    drawSliceProgress(ctx, f);
   });
 }
 function drawFighterFrontArm(ctx, f) {
@@ -1562,7 +1545,7 @@ function drawReflectedFighter(g,f){
 // laser burns fade after seconds; the orange borders on the pieces below do not.
 function drawSliceProgress(g,f){
   const job=f.laserSlice,R=f.rig;if(!job||!R)return;
-  const {nx,ny,cuts}=typeof job.geo==='function'?job.geo(R):laserCutGeometry(R,job.slope);
+  const {nx,ny,cuts}=laserCutGeometry(R,job.slope);
   // The tangent of each physical cut gives exactly the line that will be
   // severed, even while a falling ragdoll rotates during the wind-up.
   const tx=ny,ty=-nx,reach=140;
@@ -1638,13 +1621,7 @@ function goreDefinitions(f,R){
 }
 function makeLaserPieces(f,job){
   const R=f.rig;if(!R)return [];
-  const defs=goreDefinitions(f,R);
-  let pieces=splitArticulated(R,f.rag,defs,job,f.gy);
-  //  Плоскость по лучу может пройти мимо тела (рэгдолл успел откатиться).
-  //  Тогда режем старым способом — поперёк корпуса: распад важнее геометрии.
-  if(pieces.length<2&&typeof job?.geo==='function')
-    pieces=splitArticulated(R,f.rag,defs,{...job,geo:null},f.gy);
-  return pieces;
+  return splitArticulated(R,f.rag,goreDefinitions(f,R),job,f.gy);
 }
 function updateGorePieces(pieces,dt,width){updateArticulated(pieces,dt,width);}
 function updateGoreBlood(f,dt){
@@ -1868,10 +1845,6 @@ function injure(f,zone,pw,laserMark=null){
   }
 }
 /* ============================ FX / PIXEL BLOOD ============================ */
-/*  Кровь — крупная пиксельная. 12 px на блок: капля в воздухе это один-два
- *  блока, лужа на полу — та же сетка (см. blood.ts). Мелкие 3-пиксельные
- *  точки читались как грязь, а не как кровь. */
-const BLOOD_PX = 12;
 class FX{
   constructor(){
     this.sm=[];this.bl=[];this.sp=[];this.gibs=[];this.laserSparks=[];this.fl=[];this.rg=[];this.marks=[];this.decal=null;this.floorY=468;
@@ -1900,9 +1873,7 @@ class FX{
   puff(x,y,n,s){for(let i=0;i<n;i++)this.smoke(x+rnd(-6,6),y+rnd(-6,6),rnd(-40,40),-rnd(10,40),rnd(3,6)*(s||1),rnd(10,20),rnd(.4,.7),.45);}
   blood(x,y,dir,n,pw,floor=this.floorY,venous=false){
     if(pw>.5 && Math.random()<.55)this.smoke(x+dir*5,y,dir*rnd(12,38),-rnd(3,16),rnd(4,8),rnd(14,24),rnd(.18,.28),.22,2);
-    //  Капель меньше, но каждая крупнее: блок 12 px вместо 3 — это в шестнадцать
-    //  раз больше площади, поэтому прежнее число капель заливало пол ковром.
-    const field=this.bloodField,count=Math.max(1,Math.ceil(n*(1+pw*.75)/12));
+    const field=this.bloodField,count=Math.max(1,Math.ceil(n*(1+pw*.75)/4));
     for(let i=0;i<count;i++){
       const mist=field.random()<.16,fleck=!mist&&field.random()<.28;
       const shape=mist?'mist':fleck?'line':(field.random()<.6?'drop':'jet');
@@ -1911,18 +1882,18 @@ class FX{
       const side=(dir||1)*(field.random()<.33?-1:1);
       this.bl.push({
         x,y,vx:side*field.range(65,255),vy:field.range(-205,85),
-        r:mist||fleck?2:field.range(2,4),tail:field.range(20,48),
+        r:mist||fleck?2:field.range(2,4),tail:field.range(6,18),
         fy:floor-field.range(0,3),floor,venous,life:2.5,fleck,shape
       });
     }
-    if(this.bl.length>260)this.bl.splice(0,this.bl.length-260);
+    if(this.bl.length>400)this.bl.splice(0,this.bl.length-400);
   }
   headFragments(x,y,dir,owner,floor=this.floorY){
     const colors=['#6e0815','#a31825','#cc413d','#e4a080','#f0c0a2'];
-    for(let i=0;i<12;i++)this.gibs.push({x:x+rnd(-7,7),y:y+rnd(-8,5),
+    for(let i=0;i<24;i++)this.gibs.push({x:x+rnd(-7,7),y:y+rnd(-8,5),
       vx:dir*rnd(80,260)+rnd(-210,150),vy:-rnd(100,370),size:3+((i%4===0)?3:0),
       color:colors[i%colors.length],life:rnd(8,14),owner,floor,settled:false});
-    if(this.gibs.length>110)this.gibs.splice(0,this.gibs.length-110);
+    if(this.gibs.length>160)this.gibs.splice(0,this.gibs.length-160);
   }
   drip(x,y,floor=this.floorY,venous=false,drift=0){
     const field=this.bloodField;
@@ -1963,32 +1934,18 @@ class FX{
   // Laser scorch on a floor/wall: orange blocks that cool down and fade.
   burnSurface(x,y,surf){
     if(this.marks.length>70)this.marks.shift();
-    const life=rnd(7,10);
-    this.marks.push({x:x+rnd(-8,8),y:y+(surf==='floor'?rnd(-3,7):rnd(-7,7)),surf,life,max:life,w:rnd(9,18),
-      sz:Math.random()});
+    this.marks.push({x:x+rnd(-6,6),y:y+(surf==='floor'?rnd(-2,6):rnd(-6,6)),surf,life:3.6,max:3.6,w:rnd(8,16)});
   }
-  /*  Выжженное пятно на полу или стене живёт долго: остывает, обугливается
-   *  до чёрного и лишь в конце растворяется. Пятно ставится не одно, а
-   *  горстью по пути луча — остаётся узор попадания. */
   drawMarks(ctx){
     const q=3,sn=v=>Math.round(v/q)*q;
     for(const m of this.marks){
-      const k=clamp(m.life/m.max,0,1),age=1-k;
-      const a=k<.18?k/.18:1;
+      const k=m.life/m.max,a=Math.min(1,k*1.5);
       const fl=m.surf==='floor';
       const w=sn(fl?m.w*1.7:m.w),h=sn(fl?6:m.w*.8)||3;
       const x=sn(m.x-w/2),y=sn(m.y-h/2);
-      ctx.globalAlpha=a*.5;ctx.fillStyle='#0b0606';ctx.fillRect(x-3,y-3,w+6,h+6);
-      ctx.globalAlpha=a*.92;
-      ctx.fillStyle=age<.3?'#3a1206':age<.62?'#241009':'#120a09';
-      ctx.fillRect(x,y,w,h);
-      if(age<.34){
-        ctx.fillStyle=age<.16?'#ffb030':'#ff6a18';
-        ctx.fillRect(sn(m.x-w/4),sn(m.y-h/4),Math.max(3,sn(w/2)),Math.max(3,sn(h/2)));
-        if(age<.14){ctx.fillStyle='#fff0b0';ctx.fillRect(sn(m.x-w/6),sn(m.y-h/6),3,3);}
-      }else if((m.sz||0)>.5){
-        ctx.globalAlpha=a*.6;ctx.fillStyle='#1a0d09';ctx.fillRect(x+3,y+h-3,Math.max(3,sn(w/3)),3);
-      }
+      ctx.globalAlpha=a*.55;ctx.fillStyle='#120708';ctx.fillRect(x-3,y-3,w+6,h+6);
+      ctx.globalAlpha=a*.9;ctx.fillStyle=k>.7?'#ffb030':k>.4?'#ff6a18':'#9a2c0e';ctx.fillRect(x,y,w,h);
+      if(k>.5){ctx.fillStyle=k>.78?'#fff0b0':'#ffd070';ctx.fillRect(sn(m.x-w/4),sn(m.y-h/4),Math.max(3,sn(w/2)),Math.max(3,sn(h/2)));}
     }
     ctx.globalAlpha=1;
   }
@@ -2055,47 +2012,37 @@ class FX{
     for(const r of this.rg){ctx.fillStyle=`rgba(220,205,185,${r.life/r.max*.42})`;for(let i=-5;i<=5;i++){const x=Math.round((r.x+i*r.r/5)/3)*3,y=Math.round((r.y+Math.abs(i)*.45)/3)*3;ctx.fillRect(x,y,3,3);}}
     ctx.globalAlpha=1;
     for(const p of this.gibs){
-      // Кусок плоти живёт на том же шаге, что и кровь, иначе рядом с крупными
-      // каплями он выглядит крошкой.
-      const gs=p.size*2;
-      ctx.fillStyle=p.color;ctx.fillRect(Math.round(p.x/BLOOD_PX)*BLOOD_PX,Math.round(p.y/BLOOD_PX)*BLOOD_PX,gs,gs);
+      ctx.fillStyle=p.color;ctx.fillRect(Math.round(p.x/q)*q,Math.round(p.y/q)*q,p.size,p.size);
     }
-    /*  Кровь в воздухе — те же крупные блоки, что и на полу (BLOOD_PX).
-     *  Капля это один-два блока, хвост — два-четыре блока. */
     for(const b of this.bl){
-      const snap=v=>Math.round(v/BLOOD_PX)*BLOOD_PX;
-      const x=snap(b.x), y=snap(b.y), sz=BLOOD_PX;
+      const snap=v=>Math.round(v/q)*q;
+      const x=snap(b.x), y=snap(b.y), sz=Math.max(q,snap(b.r));
       const speed=Math.hypot(b.vx,b.vy), ux=b.vx/(speed||1), uy=b.vy/(speed||1);
       ctx.fillStyle='rgba(43,0,5,.92)';
       if(b.shape==='line'||b.shape==='jet'){
         // A short, tapered, broken pixel stream follows the moving droplet;
         // it remains part of the airborne sprite, not a mark on the skin.
-        const tail=Math.min(b.tail||20,Math.max(BLOOD_PX,speed*.14)),steps=Math.ceil(tail/BLOOD_PX);
+        const tail=Math.min(b.tail||9,Math.max(3,speed*.065)),steps=Math.ceil(tail/q);
         for(let i=steps;i>0;i--){
           const u=i/steps,tx=snap(x-ux*tail*u),ty=snap(y-uy*tail*u);
-          if(b.shape==='jet'||i%2===0)ctx.fillRect(tx,ty,u<.45?BLOOD_PX*1.5:BLOOD_PX,BLOOD_PX);
+          if(b.shape==='jet'||i%2===0)ctx.fillRect(tx,ty,u<.45?q*2:q,q);
         }
         ctx.fillStyle=b.venous?'rgba(91,5,23,.96)':'rgba(174,13,28,.96)';
-        ctx.fillRect(x,y,BLOOD_PX,BLOOD_PX);
-        if(b.shape==='jet')ctx.fillRect(x,y+BLOOD_PX,BLOOD_PX,BLOOD_PX);
+        ctx.fillRect(x,y,b.shape==='jet'?sz+q:sz,q);
+        if(b.shape==='jet')ctx.fillRect(x,y+q,sz,q);
       }else if(b.shape==='drop'){
-        //  Капля — это блок со сдвинутой тёмной подложкой: два пикселя крови,
-        //  а не наклейка на пол-экрана.
-        ctx.fillRect(x-BLOOD_PX,y-BLOOD_PX,BLOOD_PX,BLOOD_PX);
-        ctx.fillStyle=b.venous?'rgba(91,5,23,.96)':'rgba(174,13,28,.96)';
-        ctx.fillRect(x,y,BLOOD_PX,BLOOD_PX);
-        if(b.r>3)ctx.fillRect(x,y+BLOOD_PX,BLOOD_PX,BLOOD_PX);
+        ctx.fillRect(x,y-q,sz+q,sz+q*2);
+        ctx.fillStyle=b.venous?'rgba(91,5,23,.96)':'rgba(174,13,28,.96)';ctx.fillRect(x+q,y,Math.max(q,sz-q),sz+q);
       }else{
-        //  Мгла: один полупрозрачный блок того же шага.
-        ctx.globalAlpha=.7;ctx.fillRect(x-BLOOD_PX*.5,y-BLOOD_PX*.5,BLOOD_PX,BLOOD_PX);ctx.globalAlpha=1;
-        ctx.fillStyle=b.venous?'rgba(75,3,20,.82)':'rgba(120,12,24,.82)';
-        ctx.fillRect(x-BLOOD_PX*.5,y-BLOOD_PX*.5,BLOOD_PX*.5,BLOOD_PX*.5);
+        ctx.fillRect(x-q,y-q/2,sz+q,sz+q/2);
+        ctx.fillStyle=b.venous?'rgba(75,3,20,.96)':b.shape==='mist'?'rgba(120,12,24,.82)':'rgba(132,5,19,.96)';
+        ctx.fillRect(x,y,sz,sz);
       }
       if(speed>90){
         ctx.fillStyle='rgba(104,3,13,.88)';
-        ctx.fillRect(snap(x-ux*BLOOD_PX*1.5),snap(y-uy*BLOOD_PX*1.5),BLOOD_PX,BLOOD_PX/2);
+        ctx.fillRect(snap(x-ux*6),snap(y-uy*6),q,q);
       }
-      if(b.fleck){ctx.fillStyle='rgba(207,33,43,.9)';ctx.fillRect(x,y,BLOOD_PX/2,BLOOD_PX/2);}
+      if(b.fleck){ctx.fillStyle='rgba(207,33,43,.9)';ctx.fillRect(x,y,q,q);}
     }
     for(const f of this.fl){
       const k=f.life/f.max,r=f.r*(1.3-k*.5);ctx.globalAlpha=k;
@@ -3114,9 +3061,9 @@ class Fighter{
     this.hoverY=0;this.hlLiftFx=false;this.fallPeak=0;
   }
   /* ---------------- Homelander's eye laser ---------------- */
-  addBurn(x,y,life=3.4){
+  addBurn(x,y){
     const mark=locateSurface(this.rig,x,y);if(!mark)return null;
-    this.burns.push(Object.assign(mark,{life,max:life,sz:Math.random()}));
+    this.burns.push(Object.assign(mark,{life:3.4,max:3.4,sz:Math.random()}));
     if(this.burns.length>20)this.burns.shift();
     return mark;
   }
