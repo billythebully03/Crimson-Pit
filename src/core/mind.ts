@@ -9,7 +9,10 @@
  *    - контратака по промаху и по сбитому блоку;
  *    - подсечка по бегущему и по закрывшемуся сверху;
  *    - добивание того, кто потерял равновесие;
+ *    - хват за шею на промахе врага (не всегда: шанс от класса);
  *    - выход из боя под способность: пока враг встаёт, отойти и бросить;
+ *    - прыжок через лежачего, когда место на бросок только за телом;
+ *    - третий лишний: подождать чужую драку со стороны или влезть в неё;
  *    - выход из клещей двух врагов и отступление-приманка;
  *    - «человеческие» паузы, когда рядом никого нет.
  *
@@ -18,6 +21,8 @@
  */
 import { Game } from './world';
 import { startFlourish } from './combat';
+import { safeToVault } from './engine';
+import { classOf } from './classes';
 import { abilityReady, abilityBusy, castAbility, sofaOverhead, abilitiesOf, abilityCdLeft } from './abilities';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -35,6 +40,40 @@ const AWAY_WINDOW = ['ragdoll', 'stagger_fall', 'getup'];
  *  бросок был не в обмен, а с запасом: столько враг не пробежит за жест.
  *  Короткий стаггер его не удержит — он встанет раньше, чем долетит кружка. */
 const SAFE_GAP = 120;
+/*  Чужая драка. Свежим считается удар не старше этого окна — по нему и видно,
+ *  что двое заняты друг другом, а не просто стоят рядом на арене. */
+const DUEL_FRESH = 1.4;
+const DUEL_RANGE = 150;
+
+const FLOOR = ['ragdoll', 'getup', 'stagger_fall', 'push_stagger'];
+
+function swinging(a, b) {
+  if (Math.abs(a.x - b.x) > DUEL_RANGE) return false;
+  const hit = (n, m) => n.lastHitTarget === m && (n.t - (n.lastAttackEnd ?? -9)) < DUEL_FRESH;
+  if (hit(a, b) || hit(b, a)) return true;
+  if (a.state === 'attack' || b.state === 'attack') return true;
+  // Один уже на полу — драка не кончилась, она просто ушла в партер.
+  return (FLOOR.includes(a.state) || FLOOR.includes(b.state)) && Math.abs(a.x - b.x) < 120;
+}
+
+/*  Двое живых, не я, бьют друг друга прямо сейчас. */
+function duelAmong(f, all) {
+  let best = null;
+  for (let i = 0; i < all.length; i += 1) {
+    for (let j = i + 1; j < all.length; j += 1) {
+      const a = all[i], b = all[j];
+      if (a === f || b === f || a.hp <= 0 || b.hp <= 0) continue;
+      if (swinging(a, b)) best = [a, b];
+    }
+  }
+  return best;
+}
+
+/*  Меня прямо сейчас бьют — тогда не до наблюдений. */
+function underFire(f, all) {
+  return all.some(e => e !== f && e.hp > 0 && e.lastHitTarget === f &&
+    (e.t - (e.lastAttackEnd ?? -9)) < .8);
+}
 /*  Выход из боя под способность.
  *
  *  Пока враг лежит или встаёт, Джейн не дожимает его (лежачего всё равно не
@@ -85,6 +124,8 @@ function fresh(f) {
     baitT: 0, baitCD: rnd(2, 5), pileT: 0,
     drag: null, dragGrab: false, dragT: 0, dragCD: rnd(4, 9), dragAcc: 0, dragDir: 1,
     flourishCD: rnd(4, 12), clinchCD: rnd(2, 6),
+    vault: null, vaultT: 0, downBreath: null,
+    third: null, thirdKey: null, thirdUntil: 0, thirdRoll: 0, thirdPair: null,
   }));
 }
 
@@ -132,7 +173,65 @@ export function updateMind(f, dt, opp, all) {
     }
   } else if (f.sofaT) f.sofaT = null;
 
-  /*  ---- 0c. Способность. Фокус — это не удар в обмен, а выход из боя.
+  // Дальше почти каждому блоку нужны одни и те же величины.
+  const take = () => { c.mx = 0; c.punch = false; c.run = false; c.jump = false; c.hop = false; c.crouch = false; };
+  const dx = opp ? opp.x - f.x : 0;
+  const dist = Math.abs(dx);
+  const toward = dx >= 0 ? 1 : -1;
+  const dxa = dist;
+  const breakOff = opp ? AWAY_WINDOW.includes(opp.state) : false;
+  const moveable = st === 'idle' || st === 'run' || st === 'guard';
+
+  /*  ---- 0в. Через тело на свободную сторону.
+   *
+   *  Пока враг лежит, его тело — забор посреди арены: с этой стороны места
+   *  на бросок уже нет, а с той — сколько угодно. Перемахнуть через него
+   *  быстрее, чем обходить, и это ровно то, что делает человек, которому
+   *  нужна дистанция: разбежался — прыжок — и он уже за спиной.
+   *
+   *  Прыжок не обязан случиться: половину таких окон боец просто отходит
+   *  шагом. Решение принимается один раз на окно, а не каждый кадр. */
+  const hasAbilities = abilitiesOf(f.skin).length > 0;
+  if (hasAbilities && breakOff && opp && opp.hp > 0 && (st === 'idle' || st === 'run') && f.y < 6) {
+    m.vaultT -= dt;
+    if (m.vault && (m.vault !== opp || opp.state === 'getup' || opp.hp <= 0)) m.vault = null;
+    if (m.vaultT <= 0) {
+      m.vault = null;
+      const away = opp.x >= f.x ? -1 : 1;
+      // roomHere — сколько места остаётся за моей спиной, roomBeyond — сколько
+      // его на той стороне тела. Прыгаем, только когда там заметно просторнее.
+      const roomHere = away > 0 ? f.maxX - f.x : f.x - f.minX;
+      const roomBeyond = away > 0 ? f.x - f.minX : f.maxX - f.x;
+      // Тело должно лежать и не собираться вставать прямо сейчас: по
+      // летящему не прыгают, а поднимающегося перепрыгивать поздно.
+      const lying = safeToVault(opp, .5);
+      if (st === 'idle' && lying && dist > 58 && dist < 170 &&
+          roomBeyond > roomHere + 120 && Math.random() < .5) {
+        m.vault = opp; m.vaultT = 1.1;
+      } else {
+        m.vaultT = rnd(.6, 1.1);      // окно рассмотрели, и без прыжка
+      }
+    }
+    if (m.vault === opp) {
+      // Тело поехало или уже поднимается — план снимаем и не бежим в него.
+      const usable = dist > 42 && safeToVault(opp, .45);
+      if (!usable) {
+        m.vault = null; m.vaultT = rnd(.7, 1.2);
+      } else {
+        take();
+        f.dir = toward;
+        c.mx = dist > 62 ? toward : 0;
+        c.run = true;
+        f.mindAct = 'vault';
+        // Движок сам проверит, что тело лежит, ещё не встаёт и за ним есть
+        // место; если нет — прыжка не будет и план снимется по таймеру.
+        if (st === 'run' && f.startBodyJump(opp)) { m.vault = null; m.vaultT = rnd(.4, .8); }
+        return true;
+      }
+    }
+  }
+
+  /*  ---- 0г. Способность. Фокус — это не удар в обмен, а выход из боя.
    *  Жест длится полсекунды с лишним, и его обрывает любой пропущенный удар,
    *  поэтому Джейн бросает только из безопасной дистанции: минимальная
    *  дальность способности плюс запас, который враг не пробежит за жест.
@@ -144,10 +243,7 @@ export function updateMind(f, dt, opp, all) {
    *  Отход и ожидание решаются каждый кадр: это состояние, а не разовое
    *  решение. Бросает она раз в 0.45 с — попытка не должна повторяться
    *  каждый кадр. */
-  const breakOff = opp ? AWAY_WINDOW.includes(opp.state) : false;
-  const moveable = st === 'idle' || st === 'run' || st === 'guard';
   if ((!m.combo || breakOff) && moveable && opp && opp.hp > 0 && f.y < 6 && abilityReady(f)) {
-    const dxa = Math.abs(opp.x - f.x);
     const opts = abilitiesOf(f.skin).filter(a => abilityCdLeft(f, a.id) <= 0 && dxa <= a.maxRange);
     // Из готовых берём ту, что уже стоит броска (дистанция с запасом), и из
     // них — самую дальнобойную: диван важнее кружки и ждёт своего захода
@@ -175,6 +271,33 @@ export function updateMind(f, dt, opp, all) {
     }
   }
 
+  /*  ---- 0д. Враг в отключке, а бросок ещё не готов. Стоять над телом
+   *  бессмысленно: время уходит на ноги — на дистанцию той способности,
+   *  которая вернётся первой. Это не «убегать во что бы то ни стало»:
+   *  пока враг на ногах, никакого отхода нет, а если он уже встаёт —
+   *  боец остаётся там, откуда достанет. */
+  if (breakOff && opp && opp.hp > 0 && moveable && f.y < 6 && !abilityReady(f)) {
+    const list = abilitiesOf(f.skin);
+    if (list.length) {
+      const soon = list.slice().sort((a, b) => abilityCdLeft(f, a.id) - abilityCdLeft(f, b.id))[0];
+      if (keepAway(f, opp, c, st, soon.minRange + SAFE_GAP)) {
+        m.combo = null; m.comboI = 0;
+        return true;
+      }
+    }
+  }
+
+  /*  ---- 0е. И перевести дух. Пока враг встаёт, есть секунды на вдох:
+   *  руки на колени, плечи ходят. Один раз на окно, и только если действительно
+   *  вымотан, — иначе это выглядело бы позой ожидания. */
+  if (!breakOff) m.downBreath = null;
+  if (breakOff && opp && opp.id !== m.downBreath && st === 'idle' && dist > 95 &&
+      f.hp < f.maxHp * .55 && f.y < 4) {
+    m.downBreath = opp.id;
+    take();
+    if (startFlourish(f, 'breathe')) { f.mindAct = 'breathe'; return true; }
+  }
+
   const movable = st === 'idle' || st === 'run';
   // Серия продолжается и после удара: пока боец не сбит, план не бросаем.
   if (m.combo && (st === 'ragdoll' || st === 'hit' || st === 'push_stagger' || st === 'stagger_fall')) {
@@ -183,11 +306,7 @@ export function updateMind(f, dt, opp, all) {
   if (m.combo && st === 'attack') return false;
   if (!movable) return false;
 
-  const take = () => { c.mx = 0; c.punch = false; c.run = false; c.jump = false; c.hop = false; c.crouch = false; };
   const live = opp && opp.hp > 0 && !DOWN.includes(opp.state);
-  const dx = opp ? opp.x - f.x : 0;
-  const dist = Math.abs(dx);
-  const toward = dx >= 0 ? 1 : -1;
 
   // Свалка: рядом с жертвой уже есть другой живой боец, который её бьёт.
   const pile = !!(live && all.some(e => e !== f && e !== opp && e.hp > 0 &&
@@ -227,12 +346,33 @@ export function updateMind(f, dt, opp, all) {
   }
 
   // ---- 2. Контратака: враг промахнулся или у него сбили блок.
-  if (!live && opp && m.counterCD <= 0) {
+  //      Условие было `!live`, то есть «враг лежит», и весь блок не срабатывал
+  //      никогда: открытый боец ведь стоит. Теперь контратака работает, а
+  //      вместе с ней и хват за шею на промахе.
+  if (live && opp && m.counterCD <= 0) {
     const open = opp.state === 'overextend' || opp.state === 'guard_recoil';
     if (open && dist < 230) {
       take();
       f.dir = toward;
       if (dist > 120) { c.mx = toward; c.run = dist > 170; return true; }
+      /*  Промах по мне — это не только окно для серии. За шею берут не всегда:
+       *  шанс свой у каждого класса (БОЕЦ охотнее ФОКУСНИКА), и только когда
+       *  враг уже в пределах захода. Дальше всё решает движок: заход со спины
+       *  и хват — это state 'flank' и 'choke' с вырыванием и ответным броском. */
+      const dodgedMe = opp.state === 'overextend' && opp.overextendFor === f;
+      // В свалке за шею не берут: хват — это две с половиной секунды, и
+      // третий рядом успеет пробить по затылку. Дерутся так один на один.
+      const crowd = all.some(e => e !== f && e !== opp && e.hp > 0 && Math.abs(e.x - f.x) < 240);
+      if (dodgedMe && !crowd && st === 'idle' && dist <= 170 && f.chokeCD <= 0 &&
+          Math.random() < classOf(f.skin).choke && f.startFlank(opp)) {
+        f.mindAct = 'choke';
+        m.combo = null; m.comboI = 0;
+        m.counterCD = rnd(1.8, 3.2);
+        return true;
+      }
+      // Вложиться в контратаку — тоже не обязанность: у ФОКУСНИКА половина
+      // таких окон уходит на ноги, а не в серию.
+      if (Math.random() >= classOf(f.skin).counter) return false;
       m.counterCD = rnd(1.2, 2.2);
       m.combo = [0, 1, 3];              // в открытого входит длинная серия
       m.comboI = 0; m.comboGap = 0;
@@ -249,8 +389,51 @@ export function updateMind(f, dt, opp, all) {
     return true;
   }
 
-  // ---- 3а. Свалка: на этой жертве уже висит другой — вступаю сразу, без
-  //          случайного порога, и стараюсь зайти с другой стороны.
+  /*  ---- 3. Третий лишний.
+   *
+   *  Когда двое уже бьют друг друга, третий не обязан лезть в свалку. Для
+   *  фокусника это вообще лучший момент: он стоит в стороне, держит свою
+   *  дистанцию и работает из-за спины, а в драку входит к тому, кто из неё
+   *  вышел. Класс решает, что перевешивает — охота ввязаться или выждать
+   *  (БОЕЦ лезет часто, ФОКУСНИК почти никогда).
+   *
+   *  Решение одно на пару и живёт несколько секунд: пока двое возятся, оно
+   *  только продлевается, и пауза на подъём с пола его не сбрасывает — иначе
+   *  третий входил бы в бой ровно в тот момент, когда один из двоих упал.
+   *  Зато и «стоять вечно» не выйдет: пары расходятся, и он входит сам. */
+  const duel = duelAmong(f, all);
+  if (duel) {
+    const key = `${duel[0].id}-${duel[1].id}`;
+    if (m.thirdKey !== key || Game.time >= m.thirdRoll) {
+      m.thirdKey = key;
+      m.third = Math.random() < classOf(f.skin).pile ? 'join' : 'watch';
+      m.thirdRoll = Game.time + rnd(2.4, 4.2);
+      m.thirdUntil = m.thirdRoll;
+    } else if (m.third === 'watch') {
+      m.thirdUntil = Math.max(m.thirdUntil, Game.time + .9);
+    }
+    m.thirdPair = duel;
+  }
+  if (m.third === 'watch' && Game.time < m.thirdUntil && !m.combo) {
+    const pair = m.thirdPair;
+    const pairAlive = pair && all.includes(pair[0]) && all.includes(pair[1]) &&
+      pair[0].hp > 0 && pair[1].hp > 0;
+    if (pairAlive && !underFire(f, all) && (st === 'idle' || st === 'run')) {
+      const cx = (pair[0].x + pair[1].x) / 2;
+      const d = Math.abs(cx - f.x), face = cx >= f.x ? 1 : -1;
+      take();
+      f.dir = face; c.noFace = true;
+      if (d < 250) c.mx = -face;              // свалка подошла — отходим
+      else if (d > 370) c.mx = face;          // и слишком далеко — подходим
+      c.run = d < 200;
+      f.mindAct = 'watch';
+      return true;
+    }
+  }
+
+  // ---- 3а. Свалка: на этой жертве уже висит другой. Если класс решил, что
+  //          я в это лезу, вхожу сразу, без второго порога, и стараюсь зайти
+  //          с другой стороны.
   if (live && pile && m.comboCD <= 0 && dist < 168 && dist > 36 && f.y < 6) {
     take();
     f.dir = toward;
@@ -316,7 +499,8 @@ export function updateMind(f, dt, opp, all) {
   }
 
   // ---- 6. Подсечка: по бегущему на меня и по тому, кто закрылся сверху.
-  if (opp && dist < 190 && Math.abs((opp.gy || f.gy) - f.gy) < 70 && f.y < 8) {
+  //      По лежачему не бьём: нога проходит над телом, это только поза.
+  if (live && dist < 190 && Math.abs((opp.gy || f.gy) - f.gy) < 70 && f.y < 8) {
     const charging = (opp.state === 'run' || opp.state === 'dash' || opp.dive) &&
       (f.x - opp.x) * (opp.dir || toward) > -20;
     const guarding = opp.state === 'guard' && dist < 132;

@@ -21,7 +21,8 @@ export const Game = {
   paused: false,
   hs: 0,           // hit stop
   ts: 1, tsT: 0,   // замедление на нокдауне
-  allowGrabs: false,   // захваты и удушения выключены: бой только на ударах
+  allowGrabs: false,   // клинч и бросок через себя выключены: бой только на ударах
+  allowChokes: true,   // удушение — не клинч: один держит за шею, второй вырывается
   shake: 0,
   shakeSources: [],
 

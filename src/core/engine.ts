@@ -2631,8 +2631,10 @@ class Fighter{
     this.dir=v.x>=this.x?1:-1;this.chokeCD=1;this.hlBrake=0;return true;
   }
   startChoke(v){
-    // Захваты убраны из игры: никто никого не хватает за шею.
-    if(!Game.allowGrabs)return false;
+    // Удушение — не клинч: один держит за шею, второй вырывается и может
+    // отправить держащего через себя. Клинч и бросок через себя по-прежнему
+    // закрыты флагом allowGrabs, а хват за шею живёт отдельным флагом.
+    if(!Game.allowChokes)return false;
     if(this.skin==='hector'||!v||areAllies(this,v)||v.hp<=0||this.hp<=0||!Game.fighters.includes(v)||!Game.fighters.includes(this)||
        v.chokedBy||this.chokeTarget)return false;
     const fromFlank=this.state==='flank'&&this.flankTarget===v&&v.state==='overextend'&&v.overextendFor===this;
@@ -2693,7 +2695,10 @@ class Fighter{
     if(this.skin==='hector'||this.state!=='run'||this.hp<=0||this.y>5||Math.abs(this.vx)<260)return false;
     if(body){
       const ahead=(body.x-this.x)*this.dir;
-      if(!Game.fighters.includes(body)||body.hp<=0||Math.abs(body.gy-this.gy)>30||ahead<55||ahead>190||!safeToVault(body,.7))return false;
+      // Полсекунды запаса, а не семь десятых: прыжок через лежачего — это
+      // обычный прыжок, и тело, которое начнёт вставать в полёте, ничем не
+      // мешает. С прежним порогом окно открывалось почти никогда.
+      if(!Game.fighters.includes(body)||body.hp<=0||Math.abs(body.gy-this.gy)>30||ahead<55||ahead>190||!safeToVault(body,.45))return false;
     }else if(Game.fighters.filter(f=>f.hp>0).length!==1)return false;
     // A normal running jump over a body: no flying kick or forced tumble.
     this.state='air';this.st=0;this.y=.5;this.vy=770;this.bodyJump=true;this.dive=false;this.hlBrake=0;
@@ -3021,6 +3026,9 @@ class Fighter{
     const inheritedVy=high?Math.min(vy,this.vy):vy;
     this.rag=new Ragdoll(this.rig,this);this.rag.highFall=high;
     if(!gentle)this.rag.launch(vx,inheritedVy,high);
+    // Счётчик падений: по нему ИИ понимает, что началось новое окно, а не
+    // продолжается старое, и заново решает, что делать с лежачим.
+    this.downCount=(this.downCount||0)+1;
     this.state='ragdoll';this.st=0;this.y=0;this.vx=0;this.vy=0;this.invT=0;this.dive=false;this.bodyJump=false;this.lz=null;this.fallReactT=0;
     this.hoverY=0;this.hlBrake=0;this.hlBrakeFrom=null;
     if(this.fx&&this.rig.pel.y>this.gy-100)this.fx.landing(this.x,this.gy,.6);
@@ -4024,7 +4032,7 @@ class Fighter{
 /* ============================ AUTONOMOUS BRAWL CONTROLLER ============================ */
 /* A downed enemy is not a useful charging target. Fighters can still vault a
    corpse when alone and pursue an active opponent elsewhere in the arena. */
-function safeToVault(body,seconds){
+export function safeToVault(body,seconds){
   if(!body||body.gorePieces||body.state!=='ragdoll'||!body.rag||!body.rag.grounded()||
      body.rag.p.head.y<body.gy-100)return false;
   if(body.hp<=0)return true;
@@ -4432,7 +4440,7 @@ class AutoCombat{
       }
       // A hanging opponent interrupts the old charge/retreat/wait behavior so
       // the chosen lamp response can run instead of walking past the rope.
-      if(['charge','retreat','wait','keep_distance','inspect_down'].includes(this.mode)){
+      if(['charge','retreat','wait','keep_distance'].includes(this.mode)){
         this.downTarget=null;this.setMode('engage');
       }
       if(this.hangResponse==='ignore')return;
@@ -4443,16 +4451,18 @@ class AutoCombat{
         this.hangResponse='strike'; // too high to grab: try reaching with a hit instead
       }
     }
-    if(this.mode==='keep_distance'||this.mode==='inspect_down'){
+    if(this.mode==='keep_distance'){
       const body=this.downTarget;
       const danger=all.some(e=>e!==f&&e!==body&&e.hp>0&&
         !['spawn','ragdoll','getup','stagger_fall','push_stagger'].includes(e.state)&&Math.abs(e.x-f.x)<180);
-      if(!body||!all.includes(body)||body.state!=='ragdoll'||danger||this.modeT>=this.watchUntil){
+      // Стоим на своей точке, пока тело лежит: это стойка над лежачим, а не
+      // ожидание по таймеру. Уходим, только когда он встаёт или подошёл враг.
+      if(!body||!all.includes(body)||body.state!=='ragdoll'||danger||this.modeT>6){
         this.downTarget=null;this.downDecided=false;this.setMode('engage');return;
       }
       if(st!=='idle')return;
       const d=body.x-f.x,range=Math.abs(d),face=d>=0?1:-1;
-      f.dir=face;c.noFace=true;c.crouch=this.mode==='inspect_down';
+      f.dir=face;c.noFace=true;
       if(range>this.watchDistance+12)c.mx=face;
       else if(range<this.watchDistance-12)c.mx=-face;
       return;
@@ -4490,6 +4500,11 @@ class AutoCombat{
     }
     if(this.mode==='wait'){
       if(st!=='idle')return;
+      if(oppDown){
+        // Враг ещё встаёт: стоим там, куда пришли, лицом к нему, и не
+        // пересчитываем дистанцию каждый кадр.
+        f.dir=o.x>=f.x?1:-1;c.noFace=true;return;
+      }
       if(!oppDown&&this.modeT>.5){
         if(dist>300)this.startCharge(dist);else this.setMode('engage');
       }
@@ -4499,22 +4514,32 @@ class AutoCombat{
     // ---- engage ----
     if(st==='attack'||st!=='idle')return;
     if(oppDown){
-      if(this.downTarget!==o){this.downTarget=o;this.downDecided=false;}
+      // Новое падение — новое решение. Иначе боец, у которого одно окно уже
+      // было, в следующем просто стоит по середине дистанции.
+      if(this.downTarget!==o||this.downCount!==o.downCount){
+        this.downTarget=o;this.downCount=o.downCount;this.downDecided=false;
+      }
       if(!this.downDecided){
         this.downDecided=true;
         const W=Game.W;this.goalX=f.x>=o.x?W-120:120;
-        // Retreat toward the open side, never through the downed opponent.
-        if(o.hp>0&&Math.abs(f.x-this.goalX)>260&&Math.random()<this.retreatP){
-          this.retRun=Math.random()<.55;this.setMode('retreat');return;
-        }
+        /*  Одно решение на всё окно — и оба варианта осмысленные. Либо боец
+         *  остаётся над лежачим и встречает подъём ударом, либо уходит на
+         *  свободную сторону и ждёт там. Середины нет: именно из неё и
+         *  получалась картина «бродят вокруг отключённого врага». */
         if(o.state==='ragdoll'){
-          const inspect=Math.random()<.5;
-          this.watchDistance=inspect?rnd(120,145):rnd(160,195);this.watchUntil=rnd(1.6,2.7);
-          this.setMode(inspect?'inspect_down':'keep_distance');return;
+          if(o.hp>0&&Math.random()<.42){
+            this.watchDistance=rnd(96,126);
+            this.setMode('keep_distance');return;   // стоим над телом, готовы бить
+          }
+          // Retreat toward the open side, never through the downed opponent.
+          this.retRun=Math.random()<.5;this.setMode('retreat');return;
         }
       }
-      // While the opponent is getting up or spawning, keep a little space.
-      if(dist>185)c.mx=toward;else if(dist<145)c.mx=-toward;
+      if(this.mode==='keep_distance'||this.mode==='retreat'||this.mode==='wait')return;
+      // Встающего встречаем на своей дистанции: ни в упор, ни в отходе.
+      // Держим точку, а не полосу: полоса «145–185» и была тем болтанием,
+      // из-за которого боец выглядел потерянным.
+      if(dist>128)c.mx=toward;else if(dist<100)c.mx=-toward;
       return;
     }
     this.downDecided=false;this.downTarget=null;

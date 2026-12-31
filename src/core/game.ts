@@ -409,7 +409,8 @@ Object.assign(Game, {
       const pile = this.fighters.some(e => e !== f && e !== o && e.hp > 0 &&
         Math.abs(e.x - o.x) < 150 &&
         (e.lastHitTarget === o || (e.state === 'attack' && Math.abs(e.x - o.x) < 150)));
-      const swarm = pile ? 80 : 0;
+      // В чужую свалку тянет не всех: класс решает, насколько тянет.
+      const swarm = pile ? 80 * classOf(f.skin).pile : 0;
       const score = dist + Math.min(600, vertical * .6) + downPenalty - (threatening ? 75 : 0) - grudge - swarm;
       if (score < bestScore) { bestScore = score; best = o; }
     }
