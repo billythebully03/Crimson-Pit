@@ -24,7 +24,7 @@ import { laserCutGeometry, splitArticulated, updateArticulated } from './severed
 import { ragdollFloor, ragdollSurface, ragdollPropImpact } from './physics';
 import { postHitTick, flourishPose, dragPose, wearPose, legDynamics } from './combat';
 import { clinchPose, clinchAim } from './clinch';
-import { abilityPose, abilityAim, gasPose, gasAim } from './abilities';
+import { abilityPose, abilityAim } from './abilities';
 import { createBrain, roomFor } from './brains';
 import { classOf } from './classes';
 import { Game } from './world';
@@ -819,44 +819,7 @@ const DEF = {
       shin:b=>limb(O,8,17,b?shade:skin,b?skin:lit,shade),
       boot:b=>shoe(O,b?shade:skin,lit,skin,b)
     };
-  })(),
-  // Костюм химзащиты Уолтера: тот же пиксельный конструктор, что и у прочих
-  // скинов. Жёлтый комбинезон с капюшоном, чёрная молния, сиреневые перчатки,
-  // тёмная резина на ногах. Это отдельный набор спрайтов, а не перекраска:
-  // костюм натягивается поверх обычной одежды.
-  walt_suit: (() => {
-    // Комбинезон химзащиты: те же приёмы, что у остальных скинов — плоские
-    // тона, светлая кромка слева, тень справа, один тёмный контур. Никакой
-    // грязи: только шов рукава, молния, пояс и манжеты.
-    const Yl='#FFE873', Y='#F3C63B', Ym='#D3A521', Ys='#9A7413', O='#241C06';
-    const K='#2E333A', Kh='#4B535D';
-    const P='#7B46B4', Ph='#A56FDC', Ps='#532A80';
-    const B='#26282D', Bh='#4B5058', Bd='#15171A';
-    return {
-      neck:[[0,0,6,7,O],[1,1,4,5,Y],[1,1,3,2,Yl],[1,5,4,1,Ys]],
-      chest:[...box(0,0,13,16,O),
-        [1,1,2,14,Yl],[3,1,1,14,Y],[4,1,2,14,Y],[6,1,1,14,Ym],
-        [7,1,2,14,Y],[9,1,1,14,Ym],[10,1,2,14,Ys],
-        [6,1,1,3,Yl],[2,13,9,1,Ym]],
-      abdomen:[...box(0,0,12,13,O),
-        [1,1,2,11,Yl],[3,1,1,11,Y],[4,1,2,11,Y],[6,1,1,11,Ym],
-        [7,1,2,11,Y],[9,1,2,11,Ys],[1,10,10,1,Ym]],
-      pelvis:[...box(0,0,12,11,O),
-        [1,1,10,3,K],[1,1,3,3,Kh],[8,1,3,3,Kh],[1,4,10,1,Ys],
-        [1,5,2,5,Yl],[3,1,1,5,Y],[4,1,2,5,Y],[6,1,1,5,Ym],[7,1,2,5,Y],[9,1,2,5,Ys]],
-      uArm:b=>[...limb(O,8,15,b?Ym:Y,b?Y:Yl,Ys),[1,3,6,1,b?Ys:Ym],[1,10,6,1,b?Ys:Ym]],
-      lArm:b=>[...sleeve(O),
-        [1,1,6,3,b?Ym:Yl],[3,1,1,3,b?Y:Yl],[5,1,2,3,Ys],
-        [1,4,6,5,b?Ym:Yl],[2,4,1,5,b?Y:Yl],[5,1,2,5,Ym],
-        [1,9,6,1,Ys],[1,10,6,1,K],[1,10,6,1,Kh],
-        ...hand(P,Ph,Ps,O)],
-      thigh:b=>[...limb(O,9,17,b?Ym:Y,b?Y:Yl,Ys),[1,4,7,1,b?Ys:Ym],[1,11,7,1,b?Ys:Ym]],
-      shin:b=>[...limb(O,8,17,b?Ym:Y,b?Y:Yl,Ys),[1,4,6,1,b?Ys:Ym],
-        [1,12,6,5,b?Ys:Ym],[1,12,6,1,Ys]],
-      boot:b=>[[1,0,12,8,O],[0,2,13,6,O],[6,1,5,5,B],[1,3,10,3,b?B:Bh],
-        [7,2,3,2,Bh],[2,3,2,1,'#5B6068'],[0,6,13,2,Bd],[1,7,11,1,Bd]]
-    };
-  })(),
+  })()
 };
 const DIM = { neck: [6, 7], chest: [13, 16], abdomen: [12, 13], pelvis: [12, 11], uArm: [8, 15], lArm: [8, 18], thigh: [9, 17], shin: [8, 17], boot: [13, 8] };
 const SK_ = {};
@@ -1042,8 +1005,8 @@ function drawPixelStitch(g, a, b, t0, t1, offset, color, step=5) {
   g.fillStyle=color;
   for(let t=t0;t<=t1;t+=step){const x=a.x+dx*t+nx*offset,y=a.y+dy*t+ny*offset;g.fillRect(Math.round(x),Math.round(y),2,1);}
 }
-function drawSkinOutfitDetails(g, R, f, mode='all', skinOverride) {
-  const skin=skinOverride||f.skin, n=R.neck, p=R.pel, dir=R.dir;
+function drawSkinOutfitDetails(g, R, f, mode='all') {
+  const skin=f.skin, n=R.neck, p=R.pel, dir=R.dir;
   let ux=p.x-n.x,uy=p.y-n.y; const len=Math.hypot(ux,uy)||1; ux/=len;uy/=len;
   const scale=len/54;
   if(mode!=='arms'){
@@ -1074,14 +1037,6 @@ function drawSkinOutfitDetails(g, R, f, mode='all', skinOverride) {
     line(-12,44,12,44,'#9A741E',3); line(-12,43,12,43,'#F0D36A',1);
     px(-2,41,4,5,'#D7B23F'); px(-1,42,2,2,'#FFF0A0');
     line(-10,49,-7,52,'#D6B34C',1); line(10,49,7,52,'#D6B34C',1);
-  } else if(skin==='walt_suit'){
-    // Капюшон вокруг шеи, молния по груди, карман и шов по боку.
-    px(-4,-2,8,3,'#E2C03A'); px(-4,-2,8,1,'#F7E582'); px(-4,1,8,1,'#9B7B1B');
-    line(0,0,0,45,'#1E2228',2); px(0,4,1,2,'#3D444C');
-    line(-11,10,-8,44,'#9B7B1B',.8); line(9,10,6,44,'#6E5512',.8);
-    g.strokeStyle='#9B7B1B';g.lineWidth=1;g.strokeRect(-8,13,4,7);
-    line(-8,13,-4,13,'#C6A32A',1); px(-6,17,1,1,'#F7E582');
-    line(-11,39,11,39,'#6E5512',2); px(-11,38,22,1,'#C6A32A');
   } else if(skin==='walt'){
     px(-4,-1,8,6,'#D2D8C4'); line(-4,0,-1,6,'#F0EEDC',1); line(4,0,1,6,'#F0EEDC',1);
     line(0,4,0,43,'#3F5630',1.5);
@@ -1116,10 +1071,6 @@ function drawSkinOutfitDetails(g, R, f, mode='all', skinOverride) {
       drawPixelBand(g,sh,el,.12,9,5,'#D6B13F','#101722');
       drawPixelBand(g,el,wr,.18,8,4,'#B51C28','#5C1018');
       drawPixelBand(g,el,wr,.27,8,2,'#E4B74B','#5C1018');
-    } else if(skin==='walt_suit'){
-      drawPixelBand(g,el,wr,.84,7,3,'#2B3037','#12151A');
-      drawPixelBand(g,el,wr,.9,6,2,'#7B46B4','#12151A');
-      drawPixelStitch(g,sh,el,.2,.8,5,'#C6A32A',7);
     } else if(skin==='walt'){
       drawPixelBand(g,el,wr,.22,8,4,'#8DA66C','#35452B');
       drawPixelBand(g,el,wr,.28,7,2,'#C0D09D','#35452B');
@@ -1138,10 +1089,6 @@ function drawSkinOutfitDetails(g, R, f, mode='all', skinOverride) {
     } else if(skin==='negan'){
       drawPixelBand(g,knee,ankle,.12,7,2,'#454A52','#15171B');
       drawPixelStitch(g,hip,knee,.18,.82,7,'#545961',6);
-    } else if(skin==='walt_suit'){
-      drawPixelBand(g,knee,ankle,.78,8,3,'#26282D','#0D0E10');
-      drawPixelBand(g,knee,ankle,.86,7,2,'#4B5058','#0D0E10');
-      drawPixelStitch(g,hip,knee,.22,.8,6,'#9B7B1B',5);
     } else if(skin==='walt'){
       drawPixelBand(g,knee,ankle,.13,7,3,'#777C83','#34383D');
       drawPixelBand(g,knee,ankle,.2,6,1,'#B8BBC0','#34383D');
@@ -1151,7 +1098,7 @@ function drawSkinOutfitDetails(g, R, f, mode='all', skinOverride) {
     }
   }
   // The tubtrooper's swimwear stays intact. Bare skin can still show bruises.
-  if(skin==='tubtrooper'||skin==='walt_suit')return;
+  if(skin==='tubtrooper')return;
   if(mode!=='arms') for(const rip of f.wounds.rips){
     if(rip.part!=='torso')continue;
     const point=rip.laser?surfacePoint(R,{seg:'torso',t:rip.t,s:rip.offset}):
@@ -1542,84 +1489,34 @@ function drawFighterShadow(ctx, f) {
   ctx.fillStyle = `rgba(0,0,0,${.42 * (1 - h * .7)})`;
   ctx.beginPath(); ctx.ellipse(sx, f.gy + 3, (f.state === 'ragdoll' ? 74 : 48) * (1 - h * .4), 8, 0, 0, TAU); ctx.fill();
 }
-/*  Дальняя часть фигуры и корпус одним куском: рука, дальняя нога, капюшон,
- *  торс. Вызывается дважды за кадр, если Уолтер натягивает костюм: сверху
- *  кромки — обычная одежда, снизу — костюм. */
-function paintBodyFar(ctx, R, f, S, skinKey) {
+function drawFighterBody(ctx, f) {
+  const R = f.rig;
+  if (!R || !f.visible) return;
+  const S = SK_[f.skin] || SK_.jane;
+  drawBulletSkin(ctx,R,f,'body',()=>{
   drawPixelArm(ctx, R, f, 'F', true, S);
   drawPixelLeg(ctx, R, f, true, S);
   drawSkinCape(ctx, R, f);
-  drawSkinSegment(ctx, S.neck, R.sh, f.headDestroyed ? R.neck : R.head, 14, 4, 8, R.dir === 1);
-  if (f.headDestroyed) {
-    const p = R.neck;
-    ctx.fillStyle = '#4c0610'; ctx.fillRect(p.x - 8, p.y - 4, 16, 8);
-    ctx.fillStyle = '#a51b27'; ctx.fillRect(p.x - 6, p.y - 4, 12, 4);
+  drawSkinSegment(ctx, S.neck, R.sh, f.headDestroyed?R.neck:R.head, 14, 4, 8, R.dir === 1);
+  if(f.headDestroyed){
+    const p=R.neck;ctx.fillStyle='#4c0610';ctx.fillRect(p.x-8,p.y-4,16,8);
+    ctx.fillStyle='#a51b27';ctx.fillRect(p.x-6,p.y-4,12,4);
   }
   const p1 = pointBetween(R.sh, R.pel, .34);
   const p2 = pointBetween(R.sh, R.pel, .68);
   drawSkinSegment(ctx, S.chest, R.sh, p1, 38, 6, 6, R.dir === 1);
   drawSkinSegment(ctx, S.abdomen, p1, p2, 35, 4, 4, R.dir === 1);
   drawSkinSegment(ctx, S.pelvis, p2, R.pel, 35, 4, 6, R.dir === 1);
-  drawSkinOutfitDetails(ctx, R, f, 'all', skinKey);
-}
-
-/*  Кромка костюма: пока он натягивается, по телу идёт светлая полоса — видно,
- *  что костюм лезет снизу вверх, а не появляется целиком. */
-function paintSuitEdge(ctx, f, edge) {
-  const w = 46;
-  ctx.save();
-  ctx.globalCompositeOperation = 'source-atop';
-  ctx.fillStyle = 'rgba(255,246,190,.85)';
-  ctx.fillRect(f.x - w, Math.round(edge) - 1, w * 2, 2);
-  ctx.fillStyle = 'rgba(255,255,255,.55)';
-  ctx.fillRect(f.x - w * .62, Math.round(edge) - 3, w * 1.24, 1);
-  ctx.fillStyle = 'rgba(226,192,58,.5)';
-  ctx.fillRect(f.x - w * .8, Math.round(edge) + 1, w * 1.6, 1);
-  ctx.restore();
-}
-
-/*  Костюм химзащиты натягивается от ног к голове: он рисуется целиком, но с
- *  отсечкой по кромке — видно ровно ту часть, до которой дошёл. */
-function drawFighterBody(ctx, f) {
-  const R = f.rig;
-  if (!R || !f.visible) return;
-  const S = SK_[f.skin] || SK_.jane;
-  const suit = f.suit > 0 ? clamp(f.suit, 0, 1) : 0;
-  const edge = suit > 0 ? lerp(f.gy + 48, f.gy - 152, suit) : 0;
-  const clip = (a, b) => { ctx.beginPath(); ctx.rect(-600, a, Game.W + 1200, b - a); ctx.clip(); };
-  drawBulletSkin(ctx,R,f,'body',()=>{
-  if(suit < 1){
-    ctx.save(); if(suit > 0) clip(-600, edge);
-    paintBodyFar(ctx, R, f, S, f.skin);
-    ctx.restore();
-  }
-  if(suit > 0){
-    ctx.save(); if(suit < 1) clip(edge, 1200);
-    paintBodyFar(ctx, R, f, SK_.walt_suit, 'walt_suit');
-    ctx.restore();
-  }
+  drawSkinOutfitDetails(ctx, R, f);
   drawSkinTorsoWounds(ctx, R, f);
   drawSaulTie(ctx, R, f);
-  if(suit < 1){
-    ctx.save(); if(suit > 0) clip(-600, edge);
-    drawPixelLeg(ctx, R, f, false, S);
-    ctx.restore();
-  }
-  if(suit > 0){
-    ctx.save(); if(suit < 1) clip(edge, 1200);
-    drawPixelLeg(ctx, R, f, false, SK_.walt_suit);
-    ctx.restore();
-    if(suit < 1) paintSuitEdge(ctx, f, edge);
-  }
+  drawPixelLeg(ctx, R, f, false, S);
   drawLayerBurns(ctx, R, f, 'body');
   });
 }
-
 function drawFighterHead(ctx, f) {
   const R = f.rig;
   if (!R || !f.visible || f.headDestroyed) return;
-  // Голову костюм не меняет: портрет остаётся портретом, капюшон только
-  // поднимается по шее и упирается в подбородок.
   drawBulletSkin(ctx,R,f,'head',()=>{
     drawSkinHead(ctx, R, f);
     drawLayerBurns(ctx, R, f, 'head');
@@ -1629,22 +1526,9 @@ function drawFighterFrontArm(ctx, f) {
   const R = f.rig;
   if (!R || !f.visible) return;
   const S = SK_[f.skin] || SK_.jane;
-  const suit = f.suit > 0 ? clamp(f.suit, 0, 1) : 0;
-  const edge = suit > 0 ? lerp(f.gy + 48, f.gy - 152, suit) : 0;
-  const clip = (a, b) => { ctx.beginPath(); ctx.rect(-600, a, Game.W + 1200, b - a); ctx.clip(); };
   drawBulletSkin(ctx,R,f,'front',()=>{
-    if (suit < 1) {
-      ctx.save(); if (suit > 0) clip(-600, edge);
-      drawPixelArm(ctx, R, f, 'N', false, S);
-      drawSkinOutfitDetails(ctx, R, f, 'arms');
-      ctx.restore();
-    }
-    if (suit > 0) {
-      ctx.save(); if (suit < 1) clip(edge, 1200);
-      drawPixelArm(ctx, R, f, 'N', false, SK_.walt_suit);
-      drawSkinOutfitDetails(ctx, R, f, 'arms', 'walt_suit');
-      ctx.restore();
-    }
+    drawPixelArm(ctx, R, f, 'N', false, S);
+    drawSkinOutfitDetails(ctx, R, f, 'arms');
     drawLayerBurns(ctx, R, f, 'front');
   });
 }
@@ -2383,8 +2267,7 @@ class Fighter{
       lampGrabGap:52,lampGrabSide:0,lampBreakAt:Infinity,lampDiveAt:Infinity,lampHangStamp:0,lampPullTarget:null,lampPullDone:false,
       bloodStains:[],footBlood:{N:0,F:0},jointBlood:{kN:0,kF:0,eN:0,eF:0},bloodFootfall:null,footSplashCooldown:0,
       headDestroyed:false,laserSlice:null,gorePieces:null,
-      blinkT:rnd(2.2,5.5),blink:0,coughT:rnd(1,2.6),
-      suit:0,gas:null
+      blinkT:rnd(2.2,5.5),blink:0,coughT:rnd(1,2.6)
     });
     this.chair=this.skin==='hector'?{x,y:this.gy,floor:this.gy,dir,angle:0,vx:0,vy:0,attached:true}:null;
     this.familyId=this.skin==='hector'?`hector-${this.id}`:null;this.familyOwner=null;
@@ -3178,10 +3061,9 @@ class Fighter{
     this.hoverY=0;this.hlLiftFx=false;this.fallPeak=0;
   }
   /* ---------------- Homelander's eye laser ---------------- */
-  addBurn(x,y,life){
+  addBurn(x,y){
     const mark=locateSurface(this.rig,x,y);if(!mark)return null;
-    const t=life||3.4;
-    this.burns.push(Object.assign(mark,{life:t,max:t,sz:Math.random()}));
+    this.burns.push(Object.assign(mark,{life:3.4,max:3.4,sz:Math.random()}));
     if(this.burns.length>20)this.burns.shift();
     return mark;
   }
@@ -3868,7 +3750,6 @@ class Fighter{
     const s=this.state,t=this.t,isHL=this.skin==='homelander';
     if(Game.clinch){const cp=clinchPose(this);if(cp)return cp;}
     {const ap=abilityPose(this);if(ap)return ap;}
-    {const gp=gasPose(this);if(gp)return gp;}
     if(this.dragBody)return dragPose(this);
     if(this.flourishT>0)return flourishPose(this);
     switch(s){
@@ -4087,12 +3968,6 @@ class Fighter{
         aimArmWorld(R,'N',g.N.x,g.N.y,g.N.up,g.N.bend);
         aimArmWorld(R,'F',g.F.x,g.F.y,g.F.up,g.F.bend);
         R.cN=0;R.cF=0;   // кулаки: жест держит невидимую точку
-      }
-      const ga=gasAim(this,R);
-      if(ga){
-        aimArmWorld(R,'N',ga.N.x,ga.N.y,ga.N.up,ga.N.bend);
-        aimArmWorld(R,'F',ga.F.x,ga.F.y,ga.F.up,ga.F.bend);
-        R.cN=0;R.cF=0;   // руки держат горло, а не кулаки
       }
     }
     if(Game.clinch){
@@ -4821,5 +4696,4 @@ function canSeeFighter(observer,other){
 /* ============================ EXPORTS ДЛЯ ИГРОВОГО СЛОЯ ============================ */
 export { Fighter, FX, areAllies, canSeeFighter, clearPixelLayer, drawDizzyStars,
   drawFighterBody, drawFighterFrontArm, drawFighterHead, drawFighterShadow,
-  drawReflectedFighter, fighterStillFalling, newWounds, computeRig, bodyHit, injure,
-  targetPose, buildRig };
+  drawReflectedFighter, fighterStillFalling, newWounds, computeRig, bodyHit, injure };

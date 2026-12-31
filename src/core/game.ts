@@ -15,7 +15,7 @@ import { drawArena, drawFloorBase, drawFloorTexture, ARENA_EDGE, ARENA_GROUND } 
 import { SKIN_META, SKINS } from './characters';
 import { updateMind } from './mind';
 import { clinchTick } from './clinch';
-import { abilityTick, drawAbilitiesBack, drawAbilitiesFront, resetAbilities, gasTint } from './abilities';
+import { abilityTick, drawAbilitiesBack, drawAbilitiesFront, resetAbilities } from './abilities';
 import { classOf } from './classes';
 import { drawWheelchairBack, drawWheelchairFront } from './wheelchair';
 
@@ -548,8 +548,6 @@ Object.assign(Game, {
         q.setTransform(layer.scale, 0, 0, layer.scale, 0, 0);
         try { paint(q); } catch (err) { console.warn('Fighter draw recovered:', f.id, err); }
         q.restore();
-        // пиксели под паром уходят в силуэт: сила затемнения — плотность дыма
-        gasTint(q);
         if (doTint && f.hp <= 0 && f.rag && f.rag.frozen && f.corpseFade > .015) {
           q.save(); q.setTransform(1, 0, 0, 1, 0, 0);
           q.globalCompositeOperation = 'source-atop';
